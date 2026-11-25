@@ -43,6 +43,19 @@ final class StockMutationService
         ?string $commentaire = null,
         ?Intervention $intervention = null,
     ): Stock {
+        return $this->recordInventory($piece, $site, $quantite, $user, $scope, $reason, $commentaire, $intervention)->getStock();
+    }
+
+    public function recordInventory(
+        Piece $piece,
+        ?Site $site,
+        int $quantite,
+        User $user,
+        StockScope $scope = StockScope::TECH_VISIBLE,
+        StockMovementReason $reason = StockMovementReason::INVENTAIRE,
+        ?string $commentaire = null,
+        ?Intervention $intervention = null,
+    ): StockMovement {
         $stock = $this->findOrCreateStock($piece, $site, $scope);
 
         $before = $stock->getQuantite();
@@ -69,7 +82,7 @@ final class StockMutationService
 
         $this->scheduleAlertCheck($stock);
 
-        return $stock;
+        return $movement;
     }
 
     public function applyMovement(

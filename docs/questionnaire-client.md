@@ -209,3 +209,44 @@ Les protections existantes des sites masques restent applicables. Une saisie man
 - [x] Permettre au technicien de valider directement une correction de stock.
 
 L'API vérifie les droits sur le site et le stock visible. L'historique indique qui a effectué chaque mise à jour, livraison ou sortie de stock et à quel moment.
+
+## 11. E-mails d’intervention, de stock et de livraison
+
+### Demande confirmée
+
+- [x] Envoyer par e-mail un compte rendu PDF pour chaque intervention.
+- [x] Ajouter un onglet **Notifications e-mail** à côté de **CSV Alert**, dans l’administration.
+- [x] Centraliser les réglages d’envoi dans l’onglet d’administration, notamment l’adresse principale et les adresses en copie (CC).
+- [x] Déclencher automatiquement les e-mails d’intervention, de mise à jour de stock et de livraison, sans confirmation d’envoi ni réglage dans les formulaires métier.
+- [x] Conserver chaque PDF généré pour pouvoir le consulter et le télécharger après l’opération, y compris si l’envoi échoue.
+- [x] Donner accès au même PDF depuis la fiche du site concerné et depuis le détail de l’intervention, selon les droits d’accès au site et à l’intervention.
+
+### Choix à valider
+
+**Moment d’envoi du PDF d’intervention**
+
+- [ ] À la soumission de l’intervention (proposé).
+- [non ] À son approbation par un administrateur.
+- [x]quand l'intervention et en status terminé
+
+**Configuration des destinataires**
+
+- [x] Une adresse principale et une liste de CC communes aux trois types (proposé).
+- [ ] Une adresse principale et une liste de CC par type de notification.
+
+**Mises à jour de stock à notifier**
+
+- [ ] Corrections du stock visible et inventaires validés, y compris avant une livraison (proposé).
+- [ x] Corrections du stock visible effectuées hors parcours de livraison. Dans le parcours de livraison, seul le courriel de livraison est envoyé.
+
+**Format des e-mails de stock et de livraison**
+
+- [ ] Récapitulatif dans le corps de l’e-mail (proposé).
+- [ x] Récapitulatif dans le corps de l’e-mail et en PDF joint.
+
+### Contenu et contrôles proposés
+
+- Intervention : référence, date, site, imprimante si renseignée, technicien, travaux effectués et pièces utilisées. Le PDF reprend ces informations.
+- Stock : site, date, auteur et quantités avant et après la correction du stock visible.
+- Livraison : site, date, auteur, pièces et quantités livrées.
+- Paramètres accessibles uniquement aux administrateurs. Les notifications excluent les stocks cachés. Le résultat de chaque tentative est enregistré et un échec permet de relancer l’e-mail sans rejouer l’opération métier.

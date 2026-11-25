@@ -39,6 +39,38 @@
   border-bottom-color: #00a8fc;
 }
 
+.operation-notification-settings {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 36rem;
+}
+
+.operation-notification-settings p {
+  margin: 0;
+}
+
+.operation-notification-settings label {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.operation-notification-settings input,
+.operation-notification-settings button {
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #3f4147;
+  border-radius: 6px;
+  background: #2b2d31;
+  color: #f2f3f5;
+  font: inherit;
+}
+
+.operation-notification-settings button {
+  justify-self: start;
+}
+
 /* --- CSV Alert --- */
 
 .csv-alert {

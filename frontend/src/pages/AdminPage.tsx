@@ -1,9 +1,10 @@
 import { Navigate, NavLink, Route, Routes } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import { canManageSites } from '../shared/auth/permissions'
+import { canManageSites, isAdmin } from '../shared/auth/permissions'
 import CsvAlertIcon from '../shared/csvAlert/CsvAlertIcon'
 import { useCsvAlertSummary } from '../shared/csvAlert/useCsvAlertSummary'
 import CsvAlertTab from './admin/CsvAlertTab'
+import OperationNotificationsTab from './admin/OperationNotificationsTab'
 import './AdminPage.css'
 
 export default function AdminPage() {
@@ -34,10 +35,16 @@ export default function AdminPage() {
           <CsvAlertIcon count={summary?.open} />
           <span>CSV Alert</span>
         </NavLink>
+        {isAdmin(user) && (
+          <NavLink to="/admin/operation-notifications" className={tabClass}>
+            Notifications e-mail
+          </NavLink>
+        )}
       </nav>
 
       <Routes>
         <Route path="csv-alert" element={<CsvAlertTab />} />
+        {isAdmin(user) && <Route path="operation-notifications" element={<OperationNotificationsTab />} />}
         <Route path="*" element={<Navigate to="csv-alert" replace />} />
       </Routes>
     </div>

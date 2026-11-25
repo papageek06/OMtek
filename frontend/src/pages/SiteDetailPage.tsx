@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { useParams, Link, useSearchParams, useNavigate } from 'react-router-dom'
 import {
   LineChart,
@@ -25,7 +25,7 @@ import {
   removeSiteContact,
   updateImprimante,
   updateAlerteActive,
-  upsertStock,
+  updateSiteStockInventory,
   updatePiece,
   createIntervention,
   UnauthorizedError,
@@ -44,10 +44,6 @@ import {
 } from '../api/client'
 import { canManagePieces, canManageSites, isAdmin as isUserAdmin } from '../shared/auth/permissions'
 import { useAuth } from '../context/AuthContext'
-import {
-  INTERVENTION_STATUS_LABELS,
-  INTERVENTION_STATUS_OPTIONS,
-} from '../domain/interventions/options'
 import { getMailTonerReadings, type MailTonerReading, type TonerColorKey } from '../domain/imprimantes/rules'
 import SiteResourcesTab from './SiteResourcesTab'
 import SiteDeleteDialog from './SiteDeleteDialog'
@@ -56,6 +52,8 @@ import ManualPrinterDialog from './ManualPrinterDialog'
 import MailTonerReports from '../shared/MailTonerReports'
 import PieceVariantBadge from '../shared/PieceVariantBadge'
 import PrinterSerialConflict from '../shared/PrinterSerialConflict'
+import OperationNotificationDocuments from '../shared/OperationNotificationDocuments'
+import SiteInterventionsTab from './SiteInterventionsTab'
 import './SiteDetailPage.css'
 
 function formatDate(iso: string | null): string {
@@ -171,11 +169,6 @@ const CATEGORIE_LABELS: Record<string, string> = {
 function pieceTypeLabel(type?: string | null, categorie?: string | null): string {
   const key = categorie ?? type ?? 'AUTRE'
   return CATEGORIE_LABELS[key] ?? key
-}
-
-function pieceTypeClass(type?: string | null, categorie?: string | null): string {
-  const raw = categorie ?? type ?? 'autre'
-  return raw.replace(/\s+/g, '_').toLowerCase()
 }
 
 const STOCK_MOVEMENT_TYPE_LABELS: Record<string, string> = {
@@ -493,10 +486,6 @@ function matchingSiteModelesLabel(count: number): string {
   return `${count} modele${count > 1 ? 's' : ''} site`
 }
 
-function dateInputValue(date = new Date()): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
 function parseStockQuantity(value: string | number): number {
   const parsed = typeof value === 'number' ? value : Number.parseInt(value, 10)
   return Number.isFinite(parsed) ? parsed : 0
@@ -536,11 +525,6 @@ function StockStepper({
       </button>
     </span>
   )
-}
-
-function formatDateInputLabel(value: string): string {
-  if (!value) return '-'
-  return new Date(`${value}T00:00:00`).toLocaleDateString('fr-FR')
 }
 
 function contactEmails(
@@ -614,60 +598,7 @@ function normalizeTonerVariant(value: string | null | undefined): TonerColorKey 
   }
 }
 
-type PrinterStockKey = TonerColorKey | 'waste'
-
-function printerStockPieces(pieces: PieceAvecStocks[], key: PrinterStockKey, isColor: boolean): PieceAvecStocks[] {
-  if (key === 'waste') return pieces.filter((piece) => piece.categorie === 'BAC_RECUP')
-
-  const toners = pieces.filter((piece) => piece.categorie === 'TONER')
-  const matches = toners.filter((piece) => normalizeTonerVariant(piece.variant) === key)
-  if (matches.length > 0 || key !== 'black' || isColor) return matches
-
-  return toners.filter((piece) => !piece.variant || piece.variant === 'NONE' || piece.variant === 'UNIT')
-}
-
-function SitePrinterStock({
-  label,
-  pieces,
-  quantities,
-  disabled,
-  onStep,
-}: {
-  label: string
-  pieces: PieceAvecStocks[]
-  quantities: Record<number, string>
-  disabled: boolean
-  onStep: (piece: PieceAvecStocks, delta: number) => void
-}) {
-  const total = pieces.reduce((sum, piece) => (
-    sum + parseStockQuantity(quantities[piece.pieceId] ?? piece.quantiteStockSite)
-  ), 0)
-  const [piece] = pieces
-  if (pieces.length !== 1) {
-    const help = piece
-      ? `${label} : ${total} en stock sur ${pieces.length} références. Ajuster les quantités dans Stock du site.`
-      : `${label} : aucune pièce compatible`
-    return <span className="site-printer-stock__summary" title={help} aria-label={help}>{piece ? total : '?'}</span>
-  }
-
-  return (
-    <div className="site-printer-stock" role="group" aria-label={`Stock ${label} · ${piece.reference}`}>
-      <button type="button" disabled={disabled} aria-label={`Retirer un ${label} du stock`}
-        onClick={(event) => {
-          event.stopPropagation()
-          onStep(piece, -1)
-        }}
-      >−</button>
-      <output aria-label={`Quantité en stock : ${label}`}>{total}</output>
-      <button type="button" disabled={disabled} aria-label={`Ajouter un ${label} au stock`}
-        onClick={(event) => {
-          event.stopPropagation()
-          onStep(piece, 1)
-        }}
-      >+</button>
-    </div>
-  )
-}
+type PrinterLevelKey = TonerColorKey | 'waste'
 
 function buildTonerStocksByColor(
   imprimante: Imprimante,
@@ -1187,13 +1118,10 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
   const [site, setSite] = useState<SiteDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<number | 'stocks' | 'contacts' | 'resources' | null>(null)
+  const [activeTab, setActiveTab] = useState<number | 'stocks' | 'contacts' | 'resources' | 'documents' | 'interventions' | null>(null)
   const [rapportsByImp, setRapportsByImp] = useState<Record<number, RapportImprimante[]>>({})
   const [alertesByImp, setAlertesByImp] = useState<Record<number, Alerte[]>>({})
   const detailTabsRef = useRef<HTMLDivElement>(null)
-  const printerHeaderRef = useRef<HTMLDivElement>(null)
-  const printerListRef = useRef<HTMLDivElement>(null)
-  const stockHeaderRef = useRef<HTMLDivElement>(null)
   const alertRequestsByImp = useRef(new Map<number, { siteId: number; numeroSerie: string; includeInactive: boolean }>())
   const [tonerEventsByImp, setTonerEventsByImp] = useState<Record<number, TonerReplacementEvent[]>>({})
   const [showInactiveAlertsByImp, setShowInactiveAlertsByImp] = useState<Record<number, boolean>>({})
@@ -1205,15 +1133,10 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
   const [stockMovementPage, setStockMovementPage] = useState(1)
   const [search, setSearch] = useState<StockSearchParams>({})
   const [refBisValues, setRefBisValues] = useState<Record<number, string>>({})
-  const [deliveryOpen, setDeliveryOpen] = useState(false)
+  const [stockValidationOpen, setStockValidationOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [pieceLinkOpen, setPieceLinkOpen] = useState(false)
   const navigate = useNavigate()
-  const [deliveryDate, setDeliveryDate] = useState(dateInputValue())
-  const [deliveryStatus, setDeliveryStatus] = useState('EN_COURS')
-  const [deliveryQuantities, setDeliveryQuantities] = useState<Record<number, number>>({})
-  const [deliveryShowAllPieces, setDeliveryShowAllPieces] = useState(false)
-  const [deliverySubmitting, setDeliverySubmitting] = useState(false)
   const [siteContactSearch, setSiteContactSearch] = useState('')
   const [siteContactResults, setSiteContactResults] = useState<ContactItem[]>([])
   const [siteContactPagination, setSiteContactPagination] = useState({
@@ -1291,30 +1214,6 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
   useEffect(() => {
     loadSite()
   }, [loadSite])
-
-  const canAlignStockAndPrinters = !loading && !error && !!site?.imprimantes.length
-  useLayoutEffect(() => {
-    const printerHeader = printerHeaderRef.current
-    const printerList = printerListRef.current
-    const stockHeader = stockHeaderRef.current
-    if (!canAlignStockAndPrinters || !printerHeader || !printerList || !stockHeader) return
-
-    const alignLists = () => {
-      const stockBounds = stockHeader.getBoundingClientRect()
-      const printerBounds = printerList.getBoundingClientRect()
-      const offset = stockBounds.left > printerBounds.left
-        ? Math.max(0, stockBounds.bottom - printerBounds.top)
-        : 0
-      printerList.style.setProperty('--printer-list-offset', `${offset}px`)
-    }
-
-    alignLists()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(alignLists)
-    observer.observe(printerHeader)
-    observer.observe(stockHeader)
-    return () => observer.disconnect()
-  }, [canAlignStockAndPrinters])
 
   // Restaurer la position de scroll après le re-render
   useEffect(() => {
@@ -1408,7 +1307,7 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
       return
     }
 
-    if (activeTab === 'stocks' || activeTab === 'contacts' || activeTab === 'resources') {
+    if (typeof activeTab === 'string') {
       return
     }
 
@@ -1443,64 +1342,6 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
     }
   }, [loadImprimanteData, showInactiveAlertsByImp])
 
-  const handleCreateDelivery = useCallback(async () => {
-    if (!site || !Number.isFinite(siteId)) return
-
-    const deliveredRows = (site.piecesAvecStocks ?? [])
-      .map((piece) => ({
-        piece,
-        quantity: Math.max(0, deliveryQuantities[piece.pieceId] ?? 0),
-        isConsumable: isConsumablePiece(piece),
-      }))
-      .filter((row) => row.quantity > 0)
-
-    if (deliveredRows.length === 0) {
-      setError('Renseignez au moins une quantite livree')
-      return
-    }
-
-    setDeliverySubmitting(true)
-    setError(null)
-    try {
-      const selectedDate = deliveryDate || dateInputValue()
-      const deliveryDateTime = `${selectedDate}T12:00:00`
-      const deliveryLabel = formatDateInputLabel(selectedDate)
-      const lines = deliveredRows.map(({ piece, quantity, isConsumable }) => {
-        const variantLabel = piece.variant ? (PIECE_VARIANT_LABELS[piece.variant] ?? piece.variant) : null
-        return (
-          `- ${piece.reference}${piece.refBis ? ` / ${piece.refBis}` : ''} - ${piece.libelle}`
-          + (variantLabel ? ` - ${variantLabel}` : '')
-          + `: ${quantity}`
-          + (isConsumable ? ' (stock client incremente)' : ' (pose directe, stock client non incremente)')
-        )
-      })
-      await createIntervention({
-        siteId,
-        type: 'LIVRAISON_TONER',
-        source: 'MANUEL',
-        priorite: 'NORMALE',
-        statut: deliveryStatus,
-        startedAt: deliveryDateTime,
-        closedAt: deliveryStatus === 'TERMINEE' ? deliveryDateTime : null,
-        title: `Livraison - ${site.nom}`,
-        description: [
-          `Livraison du ${deliveryLabel}`,
-          `Site: ${site.nom}`,
-          '',
-          ...lines,
-        ].join('\n'),
-      })
-
-      setDeliveryOpen(false)
-      setDeliveryQuantities({})
-      if (deliveryStatus === 'TERMINEE') refreshLoadedAlerts()
-      loadSite()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Erreur creation livraison')
-    } finally {
-      setDeliverySubmitting(false)
-    }
-  }, [deliveryDate, deliveryQuantities, deliveryStatus, loadSite, refreshLoadedAlerts, site, siteId])
   if (loading) {
     return (
       <div className="site-detail-page">
@@ -1536,8 +1377,6 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
     && (!search.categorie || piece.categorie === search.categorie)
     && (search.modeleId == null || piece.modeles?.some((modele) => modele.id === search.modeleId))
   ))
-  const deliveryPieces = piecesAvecStocks.filter((piece) => deliveryShowAllPieces || isConsumablePiece(piece))
-  const deliveryTotalQuantity = Object.values(deliveryQuantities).reduce((total, quantity) => total + Math.max(0, quantity), 0)
   const updateLocalPiece = (pieceId: number, updates: Partial<PieceAvecStocks>) => {
     setSite((prevSite) => {
       if (!prevSite) return prevSite
@@ -1570,11 +1409,15 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
 
   const stockChanges = piecesAvecStocks
     .map((piece) => ({
+      piece,
       pieceId: piece.pieceId,
       previousQuantity: piece.quantiteStockSite,
       nextQuantity: parseStockQuantity(stockQuantites[piece.pieceId] ?? piece.quantiteStockSite),
     }))
     .filter((change) => change.nextQuantity !== change.previousQuantity)
+  const canValidateDelivery = stockChanges.length > 0 && stockChanges.every(
+    ({ piece, nextQuantity, previousQuantity }) => isConsumablePiece(piece) && nextQuantity > previousQuantity,
+  )
   const visiblePieceIds = new Set(visibleStockPieces.map((piece) => piece.pieceId))
   const hiddenStockChangeCount = stockChanges.filter((change) => !visiblePieceIds.has(change.pieceId)).length
   const groupedStockMovementDays = groupStockMovementsByDate(stockMovementHistory, piecesAvecStocks, imprimantes)
@@ -1592,53 +1435,63 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
     setStockSaveError(null)
   }
 
-  const stepPrinterStock = (piece: PieceAvecStocks, delta: number) => {
-    setStockQuantites((current) => ({
-      ...current,
-      [piece.pieceId]: String(parseStockQuantity(current[piece.pieceId] ?? piece.quantiteStockSite) + delta),
-    }))
+  const openStockValidation = () => {
+    if (stockSaveSubmitting || stockChanges.length === 0) return
+
+    setStockSaveError(null)
+    setStockValidationOpen(true)
   }
 
-  const handleSaveStockChanges = async () => {
+  const handleSaveStockChanges = async (mode: 'inventory' | 'delivery') => {
     if (!Number.isFinite(siteId) || stockSaveSubmitting || stockChanges.length === 0) return
+    if (mode === 'delivery' && !canValidateDelivery) return
 
     setStockSaveSubmitting(true)
     setStockSaveError(null)
     try {
-      const results = await Promise.allSettled(stockChanges.map((change) => (
-        upsertStock(siteId, change.pieceId, change.nextQuantity)
-      )))
-      const saved = new Map<number, number>()
-      results.forEach((result, index) => {
-        if (result.status === 'fulfilled') {
-          saved.set(stockChanges[index].pieceId, result.value.quantite)
-        }
-      })
-      if (saved.size > 0) {
-        setSite((current) => current && {
-          ...current,
-          piecesAvecStocks: current.piecesAvecStocks.map((piece) => ({
-            ...piece,
-            quantiteStockSite: saved.get(piece.pieceId) ?? piece.quantiteStockSite,
-          })),
+      const requestedStock = stockChanges.map(({ pieceId, nextQuantity }) => ({
+        pieceId,
+        quantite: nextQuantity,
+      }))
+      let stocks
+      if (mode === 'delivery') {
+        const now = new Date()
+        const lines = stockChanges.map(({ piece, nextQuantity, previousQuantity }) => (
+          `- ${piece.reference} - ${piece.libelle}: ${nextQuantity - previousQuantity}`
+        ))
+        await createIntervention({
+          siteId,
+          type: 'LIVRAISON_TONER',
+          source: 'MANUEL',
+          priorite: 'NORMALE',
+          statut: 'TERMINEE',
+          startedAt: now.toISOString(),
+          closedAt: now.toISOString(),
+          title: `Livraison - ${site.nom}`,
+          description: [`Livraison du ${now.toLocaleDateString('fr-FR')}`, `Site: ${site.nom}`, '', ...lines].join('\n'),
         })
-        setStockQuantites((current) => {
-          const pending = { ...current }
-          for (const pieceId of saved.keys()) delete pending[pieceId]
-          return pending
-        })
-        refreshLoadedAlerts()
-      }
-      if (saved.size === results.length) {
-        loadSite()
+        stocks = requestedStock
       } else {
-        setStockSaveError('Certaines quantités n’ont pas été enregistrées. Elles restent en attente pour réessayer.')
-        if (saved.size > 0) {
-          void fetchSiteStockMovements(siteId, { limit: 5000 }).then(setStockMovementHistory).catch(() => {
-            // The history can be reloaded with the next successful save.
-          })
-        }
+        stocks = await updateSiteStockInventory(siteId, requestedStock)
       }
+      const saved = new Map(stocks.map((stock) => [stock.pieceId, stock.quantite]))
+      setSite((current) => current && {
+        ...current,
+        piecesAvecStocks: current.piecesAvecStocks.map((piece) => ({
+          ...piece,
+          quantiteStockSite: saved.get(piece.pieceId) ?? piece.quantiteStockSite,
+        })),
+      })
+      setStockQuantites((current) => {
+        const pending = { ...current }
+        for (const { pieceId } of stockChanges) delete pending[pieceId]
+        return pending
+      })
+      setStockValidationOpen(false)
+      refreshLoadedAlerts()
+      void loadSite()
+    } catch (err) {
+      setStockSaveError(err instanceof Error ? err.message : 'Impossible de valider les modifications du stock.')
     } finally {
       setStockSaveSubmitting(false)
     }
@@ -1822,7 +1675,7 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
       <div className="site-detail-overview">
         <div className="site-detail-overview__printers">
           <section className="site-detail-printers" aria-label="Imprimantes du site">
-            <div className="site-detail-printers__header" ref={printerHeaderRef}>
+            <div className="site-detail-printers__header">
               <h2>Imprimantes du site</h2>
               {canAddPrinter && <button type="button" className="site-detail-add-btn" onClick={() => setManualPrinterOpen(true)}>Ajouter une imprimante</button>}
               <span>{imprimantes.length} imprimante{imprimantes.length > 1 ? 's' : ''}</span>
@@ -1830,16 +1683,13 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
             {imprimantes.length === 0 ? (
               <p className="site-detail-empty">Aucune imprimante sur ce site.</p>
             ) : (
-              <div className="site-detail-printers__grid site-detail-printers__grid--aligned" ref={printerListRef}>
+              <div className="site-detail-printers__grid">
                 {imprimantes.map((imp) => {
                   const hasActiveMailAlert = (alertesByImp[imp.id] ?? []).some(isAlerteActive)
                   const hasScanAlert = !imp.isManual && isLastScanOld(imp.lastReport?.lastScanDate ?? imp.lastReport?.dateScan ?? null)
                   const lastScan = imp.lastReport?.lastScanDate ?? imp.lastReport?.dateScan ?? null
                   const hasPrinterAlert = hasActiveMailAlert || hasScanAlert
-                  const compatibleParts = imp.modeleId == null ? [] : piecesAvecStocks.filter((piece) =>
-                    piece.modeles?.some((modele) => modele.id === imp.modeleId)
-                  )
-                  const levels: Array<{ key: PrinterStockKey; label: string; raw?: string | null }> = [
+                  const levels: Array<{ key: PrinterLevelKey; label: string; raw?: string | null }> = [
                     { key: 'black', label: 'Noir', raw: imp.lastReport?.blackLevel },
                   ]
                   if (imp.color) {
@@ -1883,22 +1733,13 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
                           {hasScanAlert && <span className="site-printer-card__alert-badge">S</span>}
                           {hasActiveMailAlert && <span className="site-printer-card__alert-badge site-printer-card__alert-badge--toner">T</span>}
                         </span>
+                        <span className="site-printer-card__last">{imp.isManual ? 'Hors connexion · ajout manuel' : 'Dernier scan : ' + formatDate(lastScan)}</span>
                       </span>
-                      <span className="site-printer-card__last">{imp.isManual ? 'Hors connexion · ajout manuel' : 'Dernier scan : ' + formatDate(lastScan)}</span>
                       <PrinterSerialConflict sites={imp.serialConflictSites} />
 
                       <div className="site-printer-card__levels">
                         {levels.map(({ key, label, raw }) => (
-                          <div className="site-printer-level-stock" key={key}>
-                            <SitePrinterLevelBar label={label} raw={raw} fillClass={`site-printer-level__fill--${key}`} />
-                            <SitePrinterStock
-                              label={label}
-                              pieces={printerStockPieces(compatibleParts, key, imp.color)}
-                              quantities={stockQuantites}
-                              disabled={stockSaveSubmitting}
-                              onStep={stepPrinterStock}
-                            />
-                          </div>
+                          <SitePrinterLevelBar key={key} label={label} raw={raw} fillClass={`site-printer-level__fill--${key}`} />
                         ))}
                       </div>
                       <span className="site-printer-card__actions">
@@ -1958,8 +1799,8 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
                           <span className="site-printer-card__badges">
                             <span className="site-printer-card__old-badge">Ancienne</span>
                           </span>
+                          <span className="site-printer-card__last">{imp.isManual ? 'Hors connexion · ajout manuel' : 'Dernier scan : ' + formatDate(lastScan)}</span>
                         </span>
-                        <span className="site-printer-card__last">{imp.isManual ? 'Hors connexion · ajout manuel' : 'Dernier scan : ' + formatDate(lastScan)}</span>
                         <span className="site-printer-card__actions">
                           <button
                             type="button"
@@ -1982,7 +1823,7 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
           )}
         </div>
         <section className="site-detail-section site-detail-overview__stock" aria-label="Stock du site">
-          <div className="site-detail-stock-header" ref={stockHeaderRef}>
+          <div className="site-detail-stock-header">
             <h2>Stock du site</h2>
             <p className="site-detail-section-desc">
               Pièces compatibles avec les imprimantes du site. Validez les modifications pour enregistrer les nouvelles quantités.
@@ -2038,19 +1879,6 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
             </div>
 
             <div className="site-detail-stock-actions">
-              <button
-                type="button"
-                onClick={() => {
-                  setDeliveryDate(dateInputValue())
-                  setDeliveryStatus('EN_COURS')
-                  setDeliveryQuantities({})
-                  setDeliveryShowAllPieces(false)
-                  setDeliveryOpen(true)
-                }}
-                className="site-detail-add-btn"
-              >
-                Livraison
-              </button>
               {canPieces && (
                 <button
                   type="button"
@@ -2076,7 +1904,7 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
                   </span>
                   <button
                     type="button"
-                    onClick={() => void handleSaveStockChanges()}
+                    onClick={openStockValidation}
                     disabled={stockSaveSubmitting}
                     className="site-detail-stock-savebar__save"
                   >
@@ -2124,7 +1952,7 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
                       <StockStepper
                         value={stockQuantites[p.pieceId] ?? String(p.quantiteStockSite)}
                         onChange={(value) => setStockQuantites((prev) => ({ ...prev, [p.pieceId]: value }))}
-                        onEnter={() => void handleSaveStockChanges()}
+                        onEnter={openStockValidation}
                         disabled={stockSaveSubmitting}
                       />
                     </span>
@@ -2238,7 +2066,7 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
                           <StockStepper
                             value={stockValue}
                             onChange={(value) => setStockQuantites((prev) => ({ ...prev, [p.pieceId]: value }))}
-                            onEnter={() => void handleSaveStockChanges()}
+                            onEnter={openStockValidation}
                             disabled={stockSaveSubmitting}
                           />
                         </td>
@@ -2288,6 +2116,13 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
         </button>
         <button
           type="button"
+          className={'site-detail-tab' + (activeTab === 'interventions' ? ' site-detail-tab--active' : '')}
+          onClick={() => setActiveTab('interventions')}
+        >
+          Interventions
+        </button>
+        <button
+          type="button"
           className={'site-detail-tab' + (activeTab === 'contacts' ? ' site-detail-tab--active' : '')}
           onClick={() => setActiveTab('contacts')}
         >
@@ -2300,7 +2135,22 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
         >
           Acces & Fichiers
         </button>
+        <button
+          type="button"
+          className={'site-detail-tab' + (activeTab === 'documents' ? ' site-detail-tab--active' : '')}
+          onClick={() => setActiveTab('documents')}
+        >
+          Documents PDF
+        </button>
       </div>
+
+      {activeTab === 'interventions' && <SiteInterventionsTab key={site.id} siteId={site.id} />}
+
+      {activeTab === 'documents' && (
+        <div className="site-detail-section">
+          <OperationNotificationDocuments key={site.id} scope="sites" id={site.id} />
+        </div>
+      )}
 
       {activeTab === 'stocks' && (
         <section className="site-detail-section">
@@ -2706,157 +2556,72 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
         <SiteResourcesTab siteId={siteId} />
       )}
 
-      {deliveryOpen && (
+      {stockValidationOpen && (
         <div
           className="site-detail-modal-backdrop"
           role="presentation"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !deliverySubmitting) setDeliveryOpen(false)
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !stockSaveSubmitting) setStockValidationOpen(false)
           }}
         >
-          <section className="site-detail-modal site-detail-modal--delivery" role="dialog" aria-modal="true" aria-labelledby="site-detail-delivery-modal-title">
+          <section
+            className="site-detail-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="site-stock-validation-title"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !stockSaveSubmitting) setStockValidationOpen(false)
+            }}
+          >
             <header className="site-detail-modal__header">
               <div>
-                <h2 id="site-detail-delivery-modal-title">Livraison</h2>
-                <p>{site.nom}</p>
+                <h2 id="site-stock-validation-title">Valider les stocks</h2>
+                <p>Ces quantités correspondent-elles à une livraison ou à une mise à jour de stock ?</p>
               </div>
               <button
                 type="button"
                 className="site-detail-modal__close"
-                onClick={() => setDeliveryOpen(false)}
-                disabled={deliverySubmitting}
                 aria-label="Fermer"
+                onClick={() => setStockValidationOpen(false)}
+                disabled={stockSaveSubmitting}
               >
-                x
+                ×
               </button>
             </header>
-
-            <div className="site-detail-delivery-meta">
-              <label>
-                <span>Date de livraison</span>
-                <input
-                  type="date"
-                  value={deliveryDate}
-                  onChange={(e) => setDeliveryDate(e.target.value)}
-                  disabled={deliverySubmitting}
-                />
-              </label>
-              <label>
-                <span>Statut</span>
-                <select
-                  value={deliveryStatus}
-                  onChange={(e) => setDeliveryStatus(e.target.value)}
-                  disabled={deliverySubmitting}
-                >
-                  {INTERVENTION_STATUS_OPTIONS.map((status) => (
-                    <option key={status} value={status}>
-                      {INTERVENTION_STATUS_LABELS[status] ?? status}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="site-detail-delivery-toggle">
-                <input
-                  type="checkbox"
-                  checked={deliveryShowAllPieces}
-                  onChange={(e) => setDeliveryShowAllPieces(e.target.checked)}
-                  disabled={deliverySubmitting}
-                />
-                <span>Afficher aussi les pieces non consommables</span>
-              </label>
-            </div>
-
-            <div className="site-detail-delivery-table-wrap">
-              <table className="pieces-table site-detail-delivery-table">
-                <thead>
-                  <tr>
-                    <th>Reference</th>
-                    <th>Ref-bis</th>
-                    <th>Libelle</th>
-                    <th>Categorie</th>
-                    <th>Variant</th>
-                    <th>Nature</th>
-                    <th className="pieces-table__th--models-site">Modeles site</th>
-                    <th className="pieces-table__th--num">Stock site</th>
-                    <th className="pieces-table__th--num">Livre</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {deliveryPieces.length === 0 ? (
-                    <tr>
-                      <td colSpan={9}>Aucune piece compatible a livrer.</td>
-                    </tr>
-                  ) : (
-                    deliveryPieces.map((p) => {
-                      const matchedModeles = matchingSiteModeles(p, imprimantes)
-                      const isConsumable = isConsumablePiece(p)
-                      return (
-                        <tr key={`delivery-${p.pieceId}`} className={isConsumable ? undefined : 'site-detail-delivery-table__direct-row'}>
-                          <td className="pieces-table__ref">{p.reference}</td>
-                          <td>{refBisValues[p.pieceId] ?? p.refBis ?? '-'}</td>
-                          <td className="pieces-table__label-cell">
-                            <span className="pieces-table__label-text" title={p.libelle}>{p.libelle}</span>
-                          </td>
-                          <td>
-                            <span className={'piece-type-badge piece-type-badge--' + pieceTypeClass(p.categorie ?? p.type)}>
-                              {pieceTypeLabel(p.categorie ?? p.type)}
-                            </span>
-                          </td>
-                          <td>{p.variant ?? '-'}</td>
-                          <td>
-                            <span title={isConsumable ? 'Cette livraison incrementera le stock client' : 'Pose directe: le stock client ne sera pas incremente'}>
-                              {pieceNatureDisplay(p)}
-                            </span>
-                          </td>
-                          <td className="pieces-table__models-count-cell">
-                            <span className="pieces-table__site-model-count" title={matchedModeles.join(', ') || 'Aucun modele du site'}>
-                              {matchingSiteModelesLabel(matchedModeles.length)}
-                            </span>
-                          </td>
-                          <td className="pieces-table__num">{p.quantiteStockSite}</td>
-                          <td className="pieces-table__num">
-                            <input
-                              type="number"
-                              min={0}
-                              value={deliveryQuantities[p.pieceId] ?? 0}
-                              onChange={(e) => {
-                                const quantity = Math.max(0, parseInt(e.target.value, 10) || 0)
-                                setDeliveryQuantities((prev) => ({ ...prev, [p.pieceId]: quantity }))
-                              }}
-                              className="pieces-table__input"
-                              disabled={deliverySubmitting}
-                            />
-                          </td>
-                        </tr>
-                      )
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <footer className="site-detail-modal__actions">
+            {!canValidateDelivery && (
+              <p>Une livraison doit uniquement augmenter le stock de pièces consommables.</p>
+            )}
+            {stockSaveError && <p className="site-detail-error" role="alert">{stockSaveError}</p>}
+            <footer className="site-detail-modal__actions site-detail-modal__actions--stock-validation">
               <button
                 type="button"
                 className="site-detail-modal__cancel"
-                onClick={() => setDeliveryOpen(false)}
-                disabled={deliverySubmitting}
+                onClick={() => setStockValidationOpen(false)}
+                disabled={stockSaveSubmitting}
+                autoFocus
               >
                 Annuler
               </button>
               <button
                 type="button"
                 className="site-detail-modal__save"
-                onClick={() => void handleCreateDelivery()}
-                disabled={deliverySubmitting || deliveryTotalQuantity <= 0}
+                onClick={() => void handleSaveStockChanges('inventory')}
+                disabled={stockSaveSubmitting}
               >
-                {deliverySubmitting ? 'Enregistrement...' : 'Creer la livraison'}
+                Valider la mise à jour
+              </button>
+              <button
+                type="button"
+                className="site-detail-modal__save"
+                onClick={() => void handleSaveStockChanges('delivery')}
+                disabled={stockSaveSubmitting || !canValidateDelivery}
+              >
+                Valider la livraison
               </button>
             </footer>
           </section>
         </div>
       )}
-
       {selectedImprimante && (
         <ImprimanteTab
           imprimante={selectedImprimante}

@@ -35,6 +35,7 @@ import {
 } from '../domain/interventions/options'
 import { isAdmin } from '../shared/auth/permissions'
 import { useAuth } from '../context/AuthContext'
+import OperationNotificationDocuments from '../shared/OperationNotificationDocuments'
 import './InterventionsPage.css'
 
 function formatDate(iso: string | null): string {
@@ -1251,6 +1252,12 @@ export default function InterventionsPage() {
                   </div>
                 )}
               </section>
+
+              <OperationNotificationDocuments
+                key={`${intervention.id}-${intervention.statut}`}
+                scope="interventions"
+                id={intervention.id}
+              />
 
               <div className="intervention-card__actions">
                 <label>

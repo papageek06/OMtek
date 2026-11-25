@@ -92,6 +92,59 @@ export async function apiFetch(
   return response
 }
 
+export interface OperationNotificationSettings {
+  recipient: string
+  cc: string[]
+}
+
+export interface OperationNotification {
+  id: number
+  type: 'intervention' | 'stock' | 'delivery'
+  createdAt: string
+  status: string
+}
+
+const operationNotificationSettingsPath = '/admin/operation-notifications'
+
+async function operationNotificationJson<T>(res: Response, fallback: string): Promise<T> {
+  const body = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(typeof body?.error === 'string' ? body.error : fallback)
+  return body as T
+}
+
+export async function fetchOperationNotificationSettings(signal?: AbortSignal): Promise<OperationNotificationSettings> {
+  const res = await apiFetch(API_BASE + operationNotificationSettingsPath, { signal })
+  return operationNotificationJson(res, 'Impossible de charger les paramètres.')
+}
+
+export async function saveOperationNotificationSettings(settings: OperationNotificationSettings): Promise<OperationNotificationSettings> {
+  const res = await apiFetch(API_BASE + operationNotificationSettingsPath, {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  })
+  return operationNotificationJson(res, 'Impossible d’enregistrer les paramètres.')
+}
+
+export async function fetchOperationNotifications(
+  scope: 'sites' | 'interventions',
+  id: number,
+  signal?: AbortSignal,
+): Promise<OperationNotification[]> {
+  const res = await apiFetch(`${API_BASE}/${scope}/${id}/operation-notifications`, { signal })
+  return operationNotificationJson(res, 'Impossible de charger les documents PDF.')
+}
+
+export async function downloadOperationNotificationPdf(id: number): Promise<Blob> {
+  const res = await apiFetch(`${API_BASE}/operation-notifications/${id}/pdf`)
+  if (!res.ok) throw new Error('Impossible de télécharger le PDF.')
+  return res.blob()
+}
+
+export async function retryOperationNotification(id: number): Promise<OperationNotification> {
+  const res = await apiFetch(`${API_BASE}/admin/operation-notifications/${id}/retry`, { method: 'POST' })
+  return operationNotificationJson(res, 'Impossible de relancer l’envoi.')
+}
+
 // --- Auth API ---
 
 export interface LoginResponse {
@@ -2162,6 +2215,17 @@ export async function upsertStock(
   })
   if (!res.ok) throw new Error('Erreur mise à jour du stock')
   return res.json()
+}
+
+export async function updateSiteStockInventory(
+  siteId: number,
+  items: { pieceId: number; quantite: number }[],
+): Promise<StockItem[]> {
+  const res = await apiFetch(`${API_BASE}/sites/${siteId}/stocks`, {
+    method: 'PUT',
+    body: JSON.stringify({ items }),
+  })
+  return operationNotificationJson(res, 'Impossible d’enregistrer les quantités du stock.')
 }
 
 export async function upsertStockGeneral(pieceId: number, quantite: number): Promise<StockItem> {

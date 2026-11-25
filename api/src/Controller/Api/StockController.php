@@ -13,6 +13,7 @@ use App\Entity\Site;
 use App\Entity\Stock;
 use App\Entity\StockMovement;
 use App\Entity\User;
+use App\Service\OperationNotificationService;
 use App\Service\StockMutationService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -27,6 +28,7 @@ class StockController extends AbstractController
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly StockMutationService $stockMutationService,
+        private readonly OperationNotificationService $operationNotifications,
     ) {
     }
 
@@ -125,13 +127,8 @@ class StockController extends AbstractController
         }
 
         $body = json_decode($request->getContent(), true);
-        if (!\is_array($body) || !isset($body['pieceId']) || !array_key_exists('quantite', $body)) {
-            return new JsonResponse(['error' => 'Body attendu: { "pieceId": number, "quantite": number }'], Response::HTTP_BAD_REQUEST);
-        }
-
-        $piece = $this->em->getRepository(Piece::class)->find((int) $body['pieceId']);
-        if (!$piece) {
-            return new JsonResponse(['error' => 'Piece non trouvee'], Response::HTTP_NOT_FOUND);
+        if (!\is_array($body)) {
+            return new JsonResponse(['error' => 'Saisie de stock invalide'], Response::HTTP_BAD_REQUEST);
         }
 
         $scope = $this->resolveScopeFromRequest($body);
@@ -139,22 +136,48 @@ class StockController extends AbstractController
             return new JsonResponse(['error' => 'Acces refuse pour cette portee de stock'], Response::HTTP_FORBIDDEN);
         }
 
-        if (!$this->canUsePieceOnSite($site, $piece, $scope)) {
-            return new JsonResponse(['error' => 'Piece non compatible avec les modeles du site'], Response::HTTP_BAD_REQUEST);
+        $batch = array_key_exists('items', $body);
+        $items = $batch ? $body['items'] : [$body];
+        if (!\is_array($items) || !array_is_list($items) || $items === []) {
+            return new JsonResponse(['error' => 'Au moins une pièce est requise'], Response::HTTP_BAD_REQUEST);
         }
 
-        $stock = $this->stockMutationService->upsertStock(
-            $piece,
-            $site,
-            (int) $body['quantite'],
-            $user,
-            $scope,
-            StockMovementReason::INVENTAIRE
-        );
+        $changesByPiece = [];
+        foreach ($items as $item) {
+            if (!\is_array($item) || !isset($item['pieceId']) || !array_key_exists('quantite', $item)) {
+                return new JsonResponse(['error' => 'pieceId et quantite sont requis'], Response::HTTP_BAD_REQUEST);
+            }
+            $pieceId = (int) $item['pieceId'];
+            if (isset($changesByPiece[$pieceId])) {
+                return new JsonResponse(['error' => 'Chaque pièce doit apparaître une seule fois'], Response::HTTP_BAD_REQUEST);
+            }
+            $piece = $this->em->getRepository(Piece::class)->find($pieceId);
+            if (!$piece) {
+                return new JsonResponse(['error' => 'Piece non trouvee'], Response::HTTP_NOT_FOUND);
+            }
+            if (!$this->canUsePieceOnSite($site, $piece, $scope)) {
+                return new JsonResponse(['error' => 'Piece non compatible avec les modeles du site'], Response::HTTP_BAD_REQUEST);
+            }
 
-        $this->em->flush();
+            $changesByPiece[$pieceId] = [$piece, (int) $item['quantite']];
+        }
 
-        return new JsonResponse($this->stockToArray($stock), Response::HTTP_OK);
+        $movements = [];
+        foreach ($changesByPiece as [$piece, $quantity]) {
+            $movements[] = $this->stockMutationService->recordInventory($piece, $site, $quantity, $user, $scope);
+        }
+        $corrections = [];
+        if ($scope === StockScope::TECH_VISIBLE && ($body['context'] ?? null) !== 'delivery') {
+            $corrections = array_values(array_filter(
+                $movements,
+                static fn (StockMovement $movement): bool => $movement->getQuantityDelta() !== 0,
+            ));
+        }
+        $this->saveStockOperation('stock', $site, $corrections);
+
+        $stocks = array_map(fn (StockMovement $movement) => $this->stockToArray($movement->getStock()), $movements);
+
+        return new JsonResponse($batch ? $stocks : $stocks[0], Response::HTTP_OK);
     }
 
     #[Route('/sites/{siteId}/stock-movements', name: 'stock_movements_list', requirements: ['siteId' => '\d+'], methods: ['GET'])]
@@ -283,10 +306,22 @@ class StockController extends AbstractController
                 $commentaire !== '' ? $commentaire : null,
                 $intervention,
             );
-            $this->em->flush();
         } catch (\RuntimeException|\InvalidArgumentException $e) {
             return new JsonResponse(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
         }
+
+        $notificationType = null;
+        if ($scope === StockScope::TECH_VISIBLE && $intervention === null) {
+            if ($reason === StockMovementReason::LIVRAISON && $quantityDelta > 0) {
+                $notificationType = 'delivery';
+            } elseif (
+                \in_array($reason, [StockMovementReason::INVENTAIRE, StockMovementReason::CORRECTION], true)
+                && ($body['context'] ?? null) !== 'delivery'
+            ) {
+                $notificationType = 'stock';
+            }
+        }
+        $this->saveStockOperation($notificationType, $site, [$movement]);
 
         return new JsonResponse([
             'movement' => $this->stockMovementToArray($movement),
@@ -397,6 +432,45 @@ class StockController extends AbstractController
         }
 
         return new JsonResponse(null, Response::HTTP_NO_CONTENT);
+    }
+
+    /** @param list<StockMovement> $movements */
+    private function saveStockOperation(?string $type, Site $site, array $movements): void
+    {
+        if ($type === null || $movements === []) {
+            $this->em->flush();
+            return;
+        }
+
+        $id = $this->em->getConnection()->transactional(function () use ($type, $site, $movements): ?int {
+            $this->em->flush();
+
+            return $this->recordStockOperation($type, $site, $movements);
+        });
+        $this->operationNotifications->deliver($id);
+    }
+
+    /** @param non-empty-list<StockMovement> $movements */
+    private function recordStockOperation(string $type, Site $site, array $movements): ?int
+    {
+        $first = $movements[0];
+        $actor = $first->getUser();
+        $lines = [
+            sprintf('Référence : #%d', $first->getId()),
+            'Date : ' . $first->getCreatedAt()->format('d/m/Y H:i'),
+            'Auteur : ' . trim($actor->getFirstName() . ' ' . $actor->getLastName()),
+            '',
+        ];
+
+        foreach ($movements as $movement) {
+            $piece = $movement->getPiece();
+            $quantity = $type === 'delivery'
+                ? sprintf('%d livré(s)', $movement->getQuantityDelta())
+                : sprintf('%d → %d', $movement->getQuantityBefore(), $movement->getQuantityAfter());
+            $lines[] = sprintf('%s - %s : %s', $piece->getReference(), $piece->getLibelle(), $quantity);
+        }
+
+        return $this->operationNotifications->record($type, $site, 'stock-movement-' . $first->getId(), $lines);
     }
 
     private function pieceMatchesSearch(

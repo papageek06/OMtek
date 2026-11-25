@@ -21,6 +21,7 @@ use App\Entity\Piece;
 use App\Entity\Site;
 use App\Entity\StockMovement;
 use App\Entity\User;
+use App\Service\OperationNotificationService;
 use App\Service\StockMutationService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -35,6 +36,7 @@ class InterventionController extends AbstractController
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly StockMutationService $stockMutationService,
+        private readonly OperationNotificationService $operationNotifications,
     ) {
     }
 
@@ -122,7 +124,7 @@ class InterventionController extends AbstractController
         if ($error !== null) {
             return new JsonResponse(['error' => $error], Response::HTTP_BAD_REQUEST);
         }
-        $this->em->flush();
+        $this->saveIntervention($intervention, $user, $intervention->getStatus() === InterventionStatus::TERMINEE);
 
         return new JsonResponse($this->toArray($intervention), Response::HTTP_CREATED);
     }
@@ -162,6 +164,7 @@ class InterventionController extends AbstractController
             return new JsonResponse(['error' => 'JSON invalide'], Response::HTTP_BAD_REQUEST);
         }
 
+        $previousStatus = $intervention->getStatus();
         $error = $this->applyPayload($intervention, $this->sanitizePayloadForCurrentUser($data), true);
         if ($error !== null) {
             return new JsonResponse(['error' => $error], Response::HTTP_BAD_REQUEST);
@@ -172,7 +175,11 @@ class InterventionController extends AbstractController
         if ($error !== null) {
             return new JsonResponse(['error' => $error], Response::HTTP_BAD_REQUEST);
         }
-        $this->em->flush();
+        $this->saveIntervention(
+            $intervention,
+            $user,
+            $previousStatus !== InterventionStatus::TERMINEE && $intervention->getStatus() === InterventionStatus::TERMINEE,
+        );
 
         return new JsonResponse($this->toArray($intervention), Response::HTTP_OK);
     }
@@ -298,6 +305,70 @@ class InterventionController extends AbstractController
         $this->em->flush();
 
         return new JsonResponse($this->toArray($intervention), Response::HTTP_OK);
+    }
+
+    private function saveIntervention(Intervention $intervention, User $actor, bool $completed): void
+    {
+        if (!$completed) {
+            $this->em->flush();
+            return;
+        }
+
+        $id = $this->em->getConnection()->transactional(function () use ($intervention, $actor): ?int {
+            $this->em->flush();
+
+            return $this->recordCompletedIntervention($intervention, $actor);
+        });
+        $this->operationNotifications->deliver($id);
+    }
+
+    private function recordCompletedIntervention(Intervention $intervention, User $actor): ?int
+    {
+        $site = $intervention->getSite();
+        $delivery = $intervention->getType() === InterventionType::LIVRAISON_TONER;
+        $technician = $delivery ? $actor : ($intervention->getAssignedTo() ?? $actor);
+        $date = $intervention->getClosedAt() ?? $intervention->getUpdatedAt();
+        $lines = [
+            sprintf('Référence : #%d', $intervention->getId()),
+            'Date : ' . $date->format('d/m/Y H:i'),
+            ($delivery ? 'Auteur : ' : 'Technicien : ') . trim($technician->getFirstName() . ' ' . $technician->getLastName()),
+        ];
+
+        $printer = $intervention->getImprimante();
+        if ($printer !== null) {
+            $lines[] = 'Imprimante : ' . $printer->getModeleNom()
+                . ($printer->getNumeroSerie() ? ' - ' . $printer->getNumeroSerie() : '');
+        }
+
+        if ($delivery) {
+            $lines[] = '';
+            $lines[] = 'Pièces livrées';
+            foreach ($this->parseDeliveryLines($intervention->getDescription()) as $line) {
+                $piece = $this->em->getRepository(Piece::class)->findOneBy(['reference' => $line['reference']]);
+                $lines[] = sprintf('%s - %s : %d', $line['reference'], $piece?->getLibelle() ?? 'Pièce', $line['quantity']);
+            }
+        } else {
+            $lines[] = '';
+            $lines[] = $intervention->getTitle();
+            $lines[] = $intervention->getDescription() ?? '';
+            $movements = $this->findStockMovementsForIntervention($intervention, false);
+            if ($movements !== []) {
+                $lines[] = '';
+                $lines[] = 'Mouvements du stock visible';
+                foreach ($movements as $movement) {
+                    $piece = $movement->getPiece();
+                    $lines[] = sprintf('%s - %s : %+d', $piece->getReference(), $piece->getLibelle(), $movement->getQuantityDelta());
+                }
+            }
+        }
+
+        return $this->operationNotifications->record(
+            $delivery ? 'delivery' : 'intervention',
+            $site,
+            'intervention-' . $intervention->getId(),
+            $lines,
+            $intervention,
+        );
     }
 
     private function canAccess(Intervention $intervention): bool

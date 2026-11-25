@@ -1,4 +1,8 @@
 ﻿{
+    "php.files.exclude": ["api/var/cache/**"],
+    "files.exclude": {
+        "api/var/cache": true
+    },
     "terminal.integrated.defaultProfile.windows": "PowerShell (Normalized)",
     "terminal.integrated.profiles.windows": {
         "PowerShell (Normalized)": {

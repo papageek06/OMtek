@@ -341,7 +341,7 @@ SQL;
         }
 
         try {
-            return new \DateTimeImmutable((string) $value)->format(\DateTimeInterface::ATOM);
+            return (new \DateTimeImmutable((string) $value))->format(\DateTimeInterface::ATOM);
         } catch (\Throwable) {
             return null;
         }

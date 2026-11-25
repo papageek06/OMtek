@@ -1,0 +1,53 @@
+.operation-documents {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.operation-documents h3,
+.operation-documents p {
+  margin: 0;
+}
+
+.operation-documents ul {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.operation-documents li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  border: 1px solid #3f4147;
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+}
+
+.operation-documents time {
+  display: block;
+  color: #b5bac1;
+  font-size: 0.85rem;
+}
+
+.operation-documents small {
+  display: block;
+}
+
+.operation-documents__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.operation-documents button {
+  min-height: 44px;
+  border: 1px solid #3f4147;
+  border-radius: 6px;
+  padding: 0.45rem 0.75rem;
+  background: #2b2d31;
+  color: #f2f3f5;
+}

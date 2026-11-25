@@ -48,9 +48,13 @@ class ContactController extends AbstractController
             $idsQb
                 ->andWhere(
                     'LOWER(contact.displayName) LIKE :q
+                    OR LOWER(contact.firstName) LIKE :q
+                    OR LOWER(contact.lastName) LIKE :q
                     OR LOWER(contact.email) LIKE :q
+                    OR LOWER(contact.emailAddresses) LIKE :q
                     OR LOWER(contact.mobilePhone) LIKE :q
                     OR LOWER(contact.businessPhone) LIKE :q
+                    OR LOWER(contact.phoneNumbers) LIKE :q
                     OR LOWER(contact.companyName) LIKE :q
                     OR LOWER(contact.jobTitle) LIKE :q
                     OR LOWER(contact.notes) LIKE :q
@@ -78,6 +82,7 @@ class ContactController extends AbstractController
             $idsQb
                 ->orderBy('contact.displayName', 'ASC')
                 ->addOrderBy('contact.email', 'ASC')
+                ->addOrderBy('contact.id', 'ASC')
                 ->setFirstResult(($page - 1) * $limit)
                 ->setMaxResults($limit)
                 ->getQuery()
@@ -96,6 +101,7 @@ class ContactController extends AbstractController
                 ->setParameter('ids', $ids)
                 ->orderBy('contact.displayName', 'ASC')
                 ->addOrderBy('contact.email', 'ASC')
+                ->addOrderBy('contact.id', 'ASC')
                 ->getQuery()
                 ->getResult();
         }
