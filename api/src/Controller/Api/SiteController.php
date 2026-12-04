@@ -16,6 +16,7 @@ use App\Entity\SiteContact;
 use App\Entity\Stock;
 use App\Entity\User;
 use App\Service\SiteDeletionService;
+use App\Service\PrinterReportPdf;
 use App\Service\PrinterSerialConflictService;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
@@ -23,6 +24,7 @@ use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 use Symfony\Component\Routing\Attribute\Route;
 
 #[Route('/api/sites', name: 'api_sites_')]
@@ -78,6 +80,43 @@ class SiteController extends AbstractController
             'hasTAlert' => $site->getId() !== null ? $this->hasActiveTAlertOnSite($site->getId()) : false,
             'createdAt' => $site->getCreatedAt()->format(\DateTimeInterface::ATOM),
         ], Response::HTTP_OK);
+    }
+
+    #[Route('/{id<\d+>}/imprimantes/{printerId<\d+>}/rapport.pdf', name: 'printer_report_pdf', methods: ['GET'])]
+    public function printerReportPdf(int $id, int $printerId, PrinterReportPdf $pdf): Response
+    {
+        $site = $this->em->find(Site::class, $id);
+        if (!$site || !$this->canAccessSite($site)) {
+            return $this->json(['error' => 'Site introuvable.'], Response::HTTP_NOT_FOUND);
+        }
+
+        $printer = $this->em->getRepository(Imprimante::class)->findOneBy(['id' => $printerId, 'site' => $site]);
+        if (!$printer) {
+            return $this->json(['error' => 'Imprimante introuvable sur ce site.'], Response::HTTP_NOT_FOUND);
+        }
+
+        $report = $this->em->getRepository(RapportImprimante::class)->createQueryBuilder('rapport')
+            ->addSelect('COALESCE(rapport.lastScanDate, rapport.dateScan) AS HIDDEN effectiveScanDate')
+            ->where('rapport.imprimante = :printer')
+            ->andWhere('(rapport.siteSnapshot IS NULL OR rapport.siteSnapshot = :site)')
+            ->setParameter('printer', $printer)
+            ->setParameter('site', $site)
+            ->orderBy('effectiveScanDate', 'DESC')
+            ->addOrderBy('rapport.id', 'DESC')
+            ->setMaxResults(1)
+            ->getQuery()
+            ->getOneOrNullResult();
+
+        $response = new Response($pdf->render($site, $printer, $report), headers: [
+            'Content-Type' => 'application/pdf',
+            'Cache-Control' => 'private, no-store',
+        ]);
+        $response->headers->set('Content-Disposition', $response->headers->makeDisposition(
+            ResponseHeaderBag::DISPOSITION_ATTACHMENT,
+            sprintf('rapport-imprimante-%d.pdf', $printerId),
+        ));
+
+        return $response;
     }
 
     #[Route('/{id}/detail', name: 'detail', requirements: ['id' => '\d+'], methods: ['GET'])]

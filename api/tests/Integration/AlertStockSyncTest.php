@@ -50,20 +50,23 @@ final class AlertStockSyncTest extends WebTestCase
         $em->flush();
     }
 
-    public function testOnlyAdminCanDeactivateActiveTonerAlertsCoveredByVisibleStock(): void
+    public function testSynchronizationRespectsSiteVisibilityAndVisibleStock(): void
     {
         $covered = $this->createAlert('visible', StockScope::TECH_VISIBLE);
         $hiddenOnly = $this->createAlert('hidden-stock', StockScope::ADMIN_ONLY);
+        $hiddenSite = $this->createAlert('hidden-site', StockScope::TECH_VISIBLE);
+        $hiddenSite->getImprimante()->getSite()->setIsHidden(true);
+        $hiddenPrinter = $this->createPrinter('hidden-site-report');
+        $hiddenPrinter->getSite()->setIsHidden(true);
+        $this->report($hiddenPrinter, '2026-08-01', '5%');
         $manual = $this->createAlert('manual', StockScope::TECH_VISIBLE)->setActiveManualOverride(true);
         $waste = $this->createAlert('waste', StockScope::TECH_VISIBLE)->setMotifAlerte('Bac de récupération');
         $historical = $this->createAlert('historical', StockScope::TECH_VISIBLE)->setIgnorer(true)->setRuleReason('historique');
         $this->entityManager()->flush();
 
-        $this->sync('tech');
-        self::assertResponseStatusCodeSame(403);
         $this->sync();
         self::assertResponseStatusCodeSame(401);
-        $this->sync('admin');
+        $this->sync('tech');
         $this->assertSyncResult(resolved: 1);
 
         $em = $this->entityManager();
@@ -73,11 +76,13 @@ final class AlertStockSyncTest extends WebTestCase
         self::assertTrue($updated->isAutoDeactivated());
         self::assertSame(AlertRuleService::REASON_CURRENT_STOCK_AVAILABLE, $updated->getRuleReason());
         self::assertNotNull($updated->getRuleEvaluatedAt());
-        foreach ([$hiddenOnly, $manual, $waste] as $active) {
+        foreach ([$hiddenOnly, $hiddenSite, $manual, $waste] as $active) {
             self::assertFalse($em->find(Alerte::class, $active->getId())->isIgnorer());
         }
         self::assertSame('historique', $em->find(Alerte::class, $historical->getId())->getRuleReason());
 
+        $this->sync('admin');
+        $this->assertSyncResult(resolved: 1, created: 1);
         $this->sync('admin');
         $this->assertSyncResult();
     }

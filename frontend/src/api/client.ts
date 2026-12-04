@@ -2062,9 +2062,18 @@ export async function fetchSiteFileContent(siteId: number, fileId: number): Prom
 
 export async function downloadSiteFile(siteId: number, fileId: number, fallbackFileName: string): Promise<void> {
   const res = await apiFetch(`${API_BASE}/sites/${siteId}/files/${fileId}/download`)
+  await saveSiteDownload(res, fallbackFileName, 'Erreur telechargement fichier')
+}
+
+export async function downloadSitePrinterReport(siteId: number, printerId: number): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/sites/${siteId}/imprimantes/${printerId}/rapport.pdf`)
+  await saveSiteDownload(res, `rapport-imprimante-${printerId}.pdf`, 'Impossible de télécharger le rapport de l’imprimante.')
+}
+
+async function saveSiteDownload(res: Response, fallbackFileName: string, errorMessage: string): Promise<void> {
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
-    throw new Error((body?.error as string) || 'Erreur telechargement fichier')
+    throw new Error((body?.error as string) || errorMessage)
   }
 
   const blob = await res.blob()

@@ -53,6 +53,7 @@ import MailTonerReports from '../shared/MailTonerReports'
 import PieceVariantBadge from '../shared/PieceVariantBadge'
 import PrinterSerialConflict from '../shared/PrinterSerialConflict'
 import OperationNotificationDocuments from '../shared/OperationNotificationDocuments'
+import SitePrinterReportDownload from './SitePrinterReportDownload'
 import SiteInterventionsTab from './SiteInterventionsTab'
 import './SiteDetailPage.css'
 
@@ -1733,7 +1734,8 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
                           {hasScanAlert && <span className="site-printer-card__alert-badge">S</span>}
                           {hasActiveMailAlert && <span className="site-printer-card__alert-badge site-printer-card__alert-badge--toner">T</span>}
                         </span>
-                        <span className="site-printer-card__last">{imp.isManual ? 'Hors connexion · ajout manuel' : 'Dernier scan : ' + formatDate(lastScan)}</span>
+                        <span className="site-printer-card__last">{imp.isManual ? 'Hors connexion · ajout manuel' : 'Scan : ' + formatDate(lastScan)}</span>
+                        {imp.ipAddress && <span className="site-printer-card__ip">{imp.ipAddress}</span>}
                       </span>
                       <PrinterSerialConflict sites={imp.serialConflictSites} />
 
@@ -1799,7 +1801,8 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
                           <span className="site-printer-card__badges">
                             <span className="site-printer-card__old-badge">Ancienne</span>
                           </span>
-                          <span className="site-printer-card__last">{imp.isManual ? 'Hors connexion · ajout manuel' : 'Dernier scan : ' + formatDate(lastScan)}</span>
+                          <span className="site-printer-card__last">{imp.isManual ? 'Hors connexion · ajout manuel' : 'Scan : ' + formatDate(lastScan)}</span>
+                          {imp.ipAddress && <span className="site-printer-card__ip">{imp.ipAddress}</span>}
                         </span>
                         <span className="site-printer-card__actions">
                           <button
@@ -2147,9 +2150,12 @@ function SiteDetailContent({ siteId }: { siteId: number }) {
       {activeTab === 'interventions' && <SiteInterventionsTab key={site.id} siteId={site.id} />}
 
       {activeTab === 'documents' && (
-        <div className="site-detail-section">
-          <OperationNotificationDocuments key={site.id} scope="sites" id={site.id} />
-        </div>
+        <>
+          <div className="site-detail-section">
+            <OperationNotificationDocuments key={site.id} scope="sites" id={site.id} />
+          </div>
+          <SitePrinterReportDownload siteId={site.id} printers={imprimantes} />
+        </>
       )}
 
       {activeTab === 'stocks' && (

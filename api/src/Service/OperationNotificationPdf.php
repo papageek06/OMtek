@@ -25,7 +25,7 @@ final class OperationNotificationPdf
         $pdf->loadHtml('<!doctype html><html lang="fr"><meta charset="utf-8"><style>
             @page { margin: 48pt; }
             body { margin: 0; font-family: "DejaVu Sans", sans-serif; font-size: 10.5pt; color: #243249; }
-            header { border-bottom: 2pt solid #19599a; padding-bottom: 13pt; margin-bottom: 17pt; }
+            header { border-bottom: 2pt solid #0a0a0a; padding-bottom: 13pt; margin-bottom: 17pt; }
             .brand { display: block; width: 165pt; }
             h1 { font-size: 19pt; line-height: 1.2; margin: 12pt 0 0; }
             p { margin: 0 0 6pt; line-height: 1.4; overflow-wrap: anywhere; word-wrap: break-word; }

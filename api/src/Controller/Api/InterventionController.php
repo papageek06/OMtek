@@ -18,6 +18,7 @@ use App\Entity\Enum\StockScope;
 use App\Entity\Imprimante;
 use App\Entity\Intervention;
 use App\Entity\Piece;
+use App\Entity\RapportImprimante;
 use App\Entity\Site;
 use App\Entity\StockMovement;
 use App\Entity\User;
@@ -338,6 +339,9 @@ class InterventionController extends AbstractController
         if ($printer !== null) {
             $lines[] = 'Imprimante : ' . $printer->getModeleNom()
                 . ($printer->getNumeroSerie() ? ' - ' . $printer->getNumeroSerie() : '');
+            array_push($lines, ...$this->printerCounterLines($printer, $site));
+        } else {
+            $lines[] = 'Compteurs imprimante : aucune imprimante associée.';
         }
 
         if ($delivery) {
@@ -369,6 +373,49 @@ class InterventionController extends AbstractController
             $lines,
             $intervention,
         );
+    }
+
+    /** @return list<string> */
+    private function printerCounterLines(Imprimante $printer, Site $site): array
+    {
+        $report = $this->em->getRepository(RapportImprimante::class)->createQueryBuilder('r')
+            ->addSelect('COALESCE(r.lastScanDate, r.dateScan) AS HIDDEN readingDate')
+            ->where('r.imprimante = :printer')
+            ->andWhere('r.siteSnapshot IS NULL OR r.siteSnapshot = :site')
+            ->setParameter('printer', $printer)
+            ->setParameter('site', $site)
+            ->orderBy('readingDate', 'DESC')
+            ->addOrderBy('r.id', 'DESC')
+            ->setMaxResults(1)
+            ->getQuery()
+            ->getOneOrNullResult();
+
+        if (!$report instanceof RapportImprimante) {
+            return ['Compteurs imprimante : aucune remontée disponible.'];
+        }
+
+        $date = $report->getLastScanDate() ?? $report->getDateScan();
+        $lines = [$date === null
+            ? 'Compteurs imprimante (date du relevé inconnue)'
+            : 'Compteurs imprimante (relevé du ' . $date->format('d/m/Y H:i') . ')'];
+        $counters = [
+            'Total noir et blanc' => $report->getMonoLifeCount(),
+            'Total couleur' => $report->getColorLifeCount(),
+            'Noir et blanc petit format' => $report->getSmallMonoCount(),
+            'Noir et blanc grand format' => $report->getLargeMonoCount(),
+            'Couleur petit format' => $report->getSmallColorCount(),
+            'Couleur grand format' => $report->getLargeColorCount(),
+        ];
+        foreach ($counters as $label => $value) {
+            if ($value !== null && trim($value) !== '') {
+                $lines[] = $label . ' : ' . $value;
+            }
+        }
+        if (count($lines) === 1) {
+            $lines[] = 'Aucune valeur de compteur renseignée.';
+        }
+
+        return $lines;
     }
 
     private function canAccess(Intervention $intervention): bool

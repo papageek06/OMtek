@@ -629,9 +629,46 @@
   white-space: nowrap;
 }
 
+.site-printer-card__last,
+.site-printer-card__ip {
+  font-size: 0.82rem;
+}
+
 .site-printer-card__last {
   color: #8e9297;
-  font-size: 0.82rem;
+}
+
+.site-printer-card__ip {
+  color: #9ad9ff;
+}
+
+.site-printer-report__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.65rem;
+}
+
+.site-printer-report__form label {
+  display: grid;
+  flex: 0 1 19rem;
+  min-width: 0;
+  gap: 0.3rem;
+}
+
+.site-printer-report__form select,
+.site-printer-report__form button {
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid #3f4147;
+  border-radius: 6px;
+  padding: 0.45rem 0.75rem;
+  background: #2b2d31;
+  color: #f2f3f5;
+}
+
+.site-printer-report__form button:disabled {
+  opacity: 0.55;
 }
 
 .site-printer-card__levels {

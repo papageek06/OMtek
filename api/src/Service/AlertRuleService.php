@@ -179,25 +179,35 @@ final class AlertRuleService
     }
 
     /** @return array{resolved:int,created:int} */
-    public function synchronizeStockAlerts(): array
+    public function synchronizeStockAlerts(bool $includeHiddenSites): array
     {
-        return $this->em->wrapInTransaction(function (): array {
+        return $this->em->wrapInTransaction(function () use ($includeHiddenSites): array {
             // Lock printers before reading reports or alerts so two clicks cannot create the same alert.
-            $printers = $this->em->getRepository(Imprimante::class)
+            $printerQuery = $this->em->getRepository(Imprimante::class)
                 ->createQueryBuilder('i')
                 ->andWhere('i.gerer = true AND i.isManual = false AND i.site IS NOT NULL AND i.modele IS NOT NULL')
-                ->orderBy('i.id', 'ASC')
+                ->orderBy('i.id', 'ASC');
+            if (!$includeHiddenSites) {
+                $printerQuery->innerJoin('i.site', 'site')->andWhere('site.isHidden = false');
+            }
+            $printers = $printerQuery
                 ->getQuery()
                 ->setLockMode(LockMode::PESSIMISTIC_WRITE)
                 ->getResult();
 
-            $alerts = $this->em->getRepository(Alerte::class)
+            $alertQuery = $this->em->getRepository(Alerte::class)
                 ->createQueryBuilder('a')
                 ->andWhere('(a.ignorer = false OR a.activeManualOverride = false)')
                 ->andWhere('a.imprimante IS NOT NULL')
                 ->andWhere('LOWER(a.motifAlerte) LIKE :toner')
                 ->setParameter('toner', '%toner%')
-                ->orderBy('a.id', 'ASC')
+                ->orderBy('a.id', 'ASC');
+            if (!$includeHiddenSites) {
+                $alertQuery->innerJoin('a.imprimante', 'printer')
+                    ->innerJoin('printer.site', 'site')
+                    ->andWhere('site.isHidden = false');
+            }
+            $alerts = $alertQuery
                 ->getQuery()
                 ->setLockMode(LockMode::PESSIMISTIC_WRITE)
                 ->getResult();

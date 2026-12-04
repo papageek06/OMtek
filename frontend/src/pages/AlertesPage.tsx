@@ -373,7 +373,7 @@ export default function AlertesPage() {
   }
 
   async function handleSyncStocks(): Promise<void> {
-    if (!userIsAdmin || loading || mutatingAlerts) return
+    if (!user || loading || mutatingAlerts) return
 
     setSyncingStocks(true)
     setStockSyncResult(null)
@@ -413,7 +413,7 @@ export default function AlertesPage() {
         <p>Alertes reçues par mail ou générées par le logiciel.</p>
       </header>
 
-      {userIsAdmin && (
+      {user && (
         <div className="alerts-page__stock-sync">
           <button
             type="button"
@@ -423,7 +423,7 @@ export default function AlertesPage() {
           >
             {syncingStocks ? 'Synchronisation…' : 'Synchroniser avec les stocks'}
           </button>
-          <span role="status">{stockSyncResult ?? 'Tous les sites'}</span>
+          <span role="status">{stockSyncResult ?? (userIsAdmin ? 'Tous les sites' : 'Vos sites visibles')}</span>
         </div>
       )}
       {stockSyncError && <div className="alerts-page__error" role="alert">{stockSyncError}</div>}

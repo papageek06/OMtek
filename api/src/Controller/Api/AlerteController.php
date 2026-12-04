@@ -93,9 +93,9 @@ class AlerteController extends AbstractController
     #[Route('/sync-stocks', name: 'sync_stocks', methods: ['POST'])]
     public function syncStocks(LoggerInterface $logger): JsonResponse
     {
-        $this->denyAccessUnlessGranted(User::ROLE_ADMIN);
+        $this->denyAccessUnlessGranted('IS_AUTHENTICATED_FULLY');
 
-        $result = $this->alertRuleService->synchronizeStockAlerts();
+        $result = $this->alertRuleService->synchronizeStockAlerts(includeHiddenSites: $this->isAdmin());
         $user = $this->getUser();
         $logger->info('Synchronisation des alertes avec les stocks', [
             'actor_id' => $user instanceof User ? $user->getId() : null,

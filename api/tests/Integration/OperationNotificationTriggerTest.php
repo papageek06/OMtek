@@ -9,6 +9,7 @@ use App\Entity\Imprimante;
 use App\Entity\Modele;
 use App\Entity\OperationNotification;
 use App\Entity\Piece;
+use App\Entity\RapportImprimante;
 use App\Entity\Site;
 use App\Entity\StockMovement;
 use App\Entity\User;
@@ -46,9 +47,20 @@ final class OperationNotificationTriggerTest extends WebTestCase
 
     public function testInterventionCompletionCreatesOneReportAndOrdinaryUpdatesDoNotResend(): void
     {
-        [$site, $piece] = $this->createSite();
+        [$site, $piece, , $printer] = $this->createSite();
+        $em = $this->entityManager();
+        $managedPrinter = $em->find(Imprimante::class, $printer->getId());
+        foreach (['2026-11-25 08:00' => '12500', '2026-11-24 08:00' => '12000'] as $scanDate => $counter) {
+            $em->persist((new RapportImprimante())
+                ->setImprimante($managedPrinter)
+                ->setLastScanDate(new \DateTimeImmutable($scanDate))
+                ->setMonoLifeCount($counter)
+                ->setColorLifeCount('0'));
+        }
+        $em->flush();
         $created = $this->requestJson('POST', '/api/interventions', [
             'siteId' => $site->getId(),
+            'imprimanteId' => $printer->getId(),
             'type' => 'DEPANNAGE',
             'title' => 'Dépannage imprimante',
             'description' => 'Nettoyage des rouleaux.',
@@ -79,6 +91,10 @@ final class OperationNotificationTriggerTest extends WebTestCase
         self::assertSame('unconfigured', $reports[0]->status);
         self::assertStringContainsString('Nettoyage des rouleaux.', $reports[0]->body);
         self::assertStringContainsString('Toner noir', $reports[0]->body);
+        self::assertStringContainsString('relevé du 25/11/2026 08:00', $reports[0]->body);
+        self::assertStringContainsString('Total noir et blanc : 12500', $reports[0]->body);
+        self::assertStringContainsString('Total couleur : 0', $reports[0]->body);
+        self::assertStringNotContainsString('12000', $reports[0]->body);
         $reportId = $reports[0]->id;
         $siteDocuments = '/api/sites/' . $site->getId() . '/operation-notifications';
         $interventionDocuments = $url . '/operation-notifications';
@@ -139,7 +155,7 @@ final class OperationNotificationTriggerTest extends WebTestCase
         self::assertSame(6, $this->entityManager()->getRepository(StockMovement::class)->count([]));
     }
 
-    /** @return array{Site, Piece, Piece} */
+    /** @return array{Site, Piece, Piece, Imprimante} */
     private function createSite(): array
     {
         $site = (new Site())->setNom('Atelier');
@@ -154,7 +170,7 @@ final class OperationNotificationTriggerTest extends WebTestCase
         $em->flush();
         $em->clear();
 
-        return [$site, $black, $cyan];
+        return [$site, $black, $cyan, $printer];
     }
 
     private function requestJson(string $method, string $url, array $input, string $token = 'tech'): array
