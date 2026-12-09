@@ -30,6 +30,7 @@ import {
   INTERVENTION_PRIORITY_OPTIONS as PRIORITY_OPTIONS,
   INTERVENTION_STATUS_LABELS as STATUS_LABELS,
   INTERVENTION_STATUS_OPTIONS as STATUS_OPTIONS,
+  INTERVENTION_CREATE_STATUS_OPTIONS as CREATE_STATUS_OPTIONS,
   INTERVENTION_TYPE_LABELS as TYPE_LABELS,
   INTERVENTION_TYPE_OPTIONS as TYPE_OPTIONS,
 } from '../domain/interventions/options'
@@ -57,7 +58,6 @@ type InterventionDescriptionPiece = {
   key: string
   reference: string | null
   refBis: string | null
-  label: string
   quantity: number
   variant: string | null
 }
@@ -78,13 +78,10 @@ function extractInterventionPieces(description: string | null): InterventionDesc
       const reference = referenceRaw?.trim() || null
       const refBis = refBisRaw?.trim() || null
       const variant = inferPieceVariantFromText(cleanLine)
-      const label = compactPieceLabel(refBis, variant)
-
       return {
         key: cleanLine,
         reference,
         refBis,
-        label: quantity > 0 ? `${label} x${quantity}` : cleanLine,
         quantity,
         variant,
       }
@@ -97,6 +94,7 @@ const PIECE_VARIANT_LABELS: Record<string, string> = {
   MAGENTA: 'Magenta',
   YELLOW: 'Jaune',
   BAC_RECUP: 'Bac recup',
+  WASTE: 'Bac recup',
   UNIT: 'Unite',
   KIT: 'Kit',
 }
@@ -104,6 +102,8 @@ const PIECE_VARIANT_LABELS: Record<string, string> = {
 type InterventionPieceBadge = {
   key: string
   pieceId: number | null
+  reference: string | null
+  refBis: string | null
   label: string
   title: string
   variant: string | null
@@ -270,8 +270,15 @@ function formatInterventionPieceBadges(
 ): InterventionPieceBadge[] {
   const stockMovements = intervention.stockMovements ?? []
   const descriptionPieces = extractInterventionPieces(intervention.description)
+  const catalogByReference = new Map(
+    intervention.deliveryPieces?.map((piece) => [piece.reference, piece])
+  )
+  const movedPiecesByReference = new Map(
+    stockMovements.map(({ piece }) => [piece.reference, piece])
+  )
   const grouped = new Map<string, {
     pieceId: number | null
+    reference: string | null
     refBis: string | null
     variant: string | null
     quantity: number
@@ -280,6 +287,7 @@ function formatInterventionPieceBadges(
   const addGroupedPiece = (
     keySeed: string,
     pieceId: number | null,
+    reference: string | null,
     refBis: string | null,
     variant: string | null,
     quantity: number
@@ -290,16 +298,20 @@ function formatInterventionPieceBadges(
       current.quantity += quantity
       return
     }
-    grouped.set(key, { pieceId, refBis, variant, quantity })
+    grouped.set(key, { pieceId, reference, refBis, variant, quantity })
   }
 
   descriptionPieces.forEach((descriptionPiece) => {
     const sitePiece = findSitePiece(sitePieces, descriptionPiece.reference, descriptionPiece.refBis)
+    const reference = descriptionPiece.reference
+    const catalogPiece = reference === null ? undefined
+      : catalogByReference.get(reference) ?? movedPiecesByReference.get(reference)
     addGroupedPiece(
-      descriptionPiece.reference ?? descriptionPiece.key,
+      reference ?? descriptionPiece.key,
       sitePiece?.pieceId ?? null,
-      sitePiece?.refBis ?? descriptionPiece.refBis,
-      normalizePieceVariant(sitePiece?.variant) ?? descriptionPiece.variant,
+      reference,
+      catalogPiece?.refBis?.trim() || sitePiece?.refBis?.trim() || descriptionPiece.refBis,
+      normalizePieceVariant(catalogPiece?.variant ?? sitePiece?.variant) ?? descriptionPiece.variant,
       descriptionPiece.quantity
     )
   })
@@ -310,6 +322,7 @@ function formatInterventionPieceBadges(
       addGroupedPiece(
         String(piece.id),
         piece.id,
+        piece.reference,
         piece.refBis,
         normalizePieceVariant(piece.variant),
         movement.quantityDelta
@@ -318,10 +331,12 @@ function formatInterventionPieceBadges(
   }
 
   return Array.from(grouped.entries()).map(([key, item]) => {
-    const label = compactPieceLabel(item.refBis, item.variant)
+    const label = [item.reference, compactPieceLabel(item.refBis, item.variant)].filter(Boolean).join(' · ')
     return {
       key,
       pieceId: item.pieceId,
+      reference: item.reference,
+      refBis: item.refBis,
       label: `${label} x${item.quantity}`,
       title: `${label}: ${item.quantity}`,
       variant: item.variant,
@@ -370,6 +385,7 @@ export default function InterventionsPage() {
     siteId: initialSiteId ?? '',
     imprimanteId: initialImprimanteId,
     type: initialType,
+    statut: 'A_FAIRE',
     priorite: 'NORMALE',
     billingStatus: 'NON_FACTURE',
     title: '',
@@ -541,10 +557,14 @@ export default function InterventionsPage() {
     setError(null)
     setMessage(null)
     try {
+      // Toner delivery movements are synchronized by the API on completion.
+      const manualStockChanges = form.type === 'LIVRAISON_TONER' ? [] : createSelectedPieces
+      const completeAfterStockChanges = form.statut === 'TERMINEE' && manualStockChanges.length > 0
       const createdIntervention = await createIntervention({
         siteId: Number(form.siteId),
         imprimanteId: form.imprimanteId ? Number(form.imprimanteId) : null,
         type: form.type,
+        statut: completeAfterStockChanges ? 'EN_COURS' : form.statut,
         source: 'MANUEL',
         priorite: form.priorite,
         billingStatus: userIsAdmin ? form.billingStatus : undefined,
@@ -552,7 +572,7 @@ export default function InterventionsPage() {
         description: buildCreateDescription(),
       })
 
-      for (const { piece, quantity } of createSelectedPieces) {
+      for (const { piece, quantity } of manualStockChanges) {
         await createSiteStockMovement(createdIntervention.site.id, {
           pieceId: piece.pieceId,
           quantityDelta: quantity,
@@ -563,11 +583,20 @@ export default function InterventionsPage() {
         })
       }
 
-      await loadData()
+      const savedIntervention = completeAfterStockChanges
+        ? await updateIntervention(createdIntervention.id, { statut: form.statut })
+        : createdIntervention
+
+      if (filters.statut && filters.statut !== savedIntervention.statut) {
+        setFilters((prev) => ({ ...prev, statut: savedIntervention.statut }))
+      } else {
+        await loadData()
+      }
       setForm({
         siteId: '',
         imprimanteId: '',
         type: 'DEPANNAGE',
+        statut: 'A_FAIRE',
         priorite: 'NORMALE',
         billingStatus: 'NON_FACTURE',
         title: '',
@@ -790,6 +819,20 @@ export default function InterventionsPage() {
             </label>
 
             <label>
+              <span>Statut</span>
+              <select
+                value={form.statut}
+                onChange={(e) => setForm((prev) => ({ ...prev, statut: e.target.value }))}
+              >
+                {CREATE_STATUS_OPTIONS.map((value) => (
+                  <option key={value} value={value}>
+                    {STATUS_LABELS[value]}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
               <span>Priorite</span>
               <select
                 value={form.priorite}
@@ -990,6 +1033,7 @@ export default function InterventionsPage() {
         <div className="interventions-list">
           {displayedInterventions.map((intervention) => {
             const pieces = formatInterventionPieceBadges(intervention)
+            const date = intervention.startedAt ?? intervention.closedAt ?? intervention.createdAt
 
             return (
               <article
@@ -1011,6 +1055,7 @@ export default function InterventionsPage() {
                       {TYPE_LABELS[intervention.type] ?? intervention.type}
                     </span>
                     <h2>{intervention.site.nom}</h2>
+                    <time className="intervention-card__date" dateTime={date}>{formatDate(date)}</time>
                   </div>
                   <label className="intervention-card__status-control" onClick={(e) => e.stopPropagation()}>
                     <span>Statut</span>
@@ -1031,13 +1076,18 @@ export default function InterventionsPage() {
                 {pieces.length > 0 && (
                   <div className="intervention-card__pieces-list" aria-label="Pieces livrees">
                     {pieces.map((piece) => (
-                      <span
+                      <div
                         key={piece.key}
                         className={`intervention-card__piece-line intervention-card__piece-line--${statusClass(piece.variant ?? 'none')}`}
                         title={piece.title}
                       >
-                        {piece.label}
-                      </span>
+                        <div className="intervention-card__piece-identifiers">
+                          <span>Réf. <strong>{piece.reference || '—'}</strong></span>
+                          <span>Réf. bis <strong>{piece.refBis || '—'}</strong></span>
+                          {piece.variant && <span>{pieceVariantLabel(piece.variant)}</span>}
+                        </div>
+                        <strong>×{piece.quantity}</strong>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -1130,7 +1180,16 @@ export default function InterventionsPage() {
 
               <div className="intervention-detail-summary">
                 <span>Date: {formatDate(intervention.startedAt ?? intervention.createdAt)}</span>
-                <span>Site: {intervention.site.nom}</span>
+                <div className="intervention-detail-summary__site">
+                  <span>{intervention.site.nom}</span>
+                  <Link
+                    className="intervention-detail-summary__site-link"
+                    to={`/sites/${intervention.site.id}`}
+                    aria-label={`Site : ouvrir la fiche de ${intervention.site.nom}`}
+                  >
+                    Site
+                  </Link>
+                </div>
                 <label className="intervention-detail-summary__select">
                   <span>Imprimante</span>
                   <select

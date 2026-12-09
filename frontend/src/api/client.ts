@@ -975,6 +975,7 @@ export interface InterventionItem {
   createdAt: string
   updatedAt: string
   stockMovements?: StockMovementItem[]
+  deliveryPieces?: { reference: string; refBis: string | null; variant: string | null }[]
 }
 
 export interface InterventionFilters {
@@ -1028,6 +1029,17 @@ export async function fetchSites(): Promise<Site[]> {
   const res = await apiFetch(`${API_BASE}/sites`)
   if (!res.ok) throw new Error('Erreur chargement des sites')
   return res.json()
+}
+
+export async function createSite(nom: string): Promise<{ id: number }> {
+  const res = await apiFetch(`${API_BASE}/sites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nom }),
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body.error || 'Impossible de créer le site.')
+  return body
 }
 
 export async function updateSiteVisibility(siteId: number, isHidden: boolean): Promise<Site> {

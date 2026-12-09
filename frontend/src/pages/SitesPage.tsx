@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import {
+  createSite,
   fetchSites,
   fetchImprimantes,
   updateSiteVisibility,
@@ -9,7 +10,7 @@ import {
   type Imprimante,
 } from '../api/client'
 import { isLastScanOld, parseLevelPercent } from '../domain/imprimantes/rules'
-import { isAdmin } from '../shared/auth/permissions'
+import { canManageSites, isAdmin } from '../shared/auth/permissions'
 import { formatDateTime } from '../shared/formatters/date'
 import { useAuth } from '../context/AuthContext'
 import './SitesPage.css'
@@ -126,6 +127,11 @@ export default function SitesPage() {
   const restoredStateRef = useRef<SitesPageSavedState>(readSitesPageSavedState())
   const scrollRestoredRef = useRef(false)
   const userIsAdmin = isAdmin(user)
+  const userCanManageSites = canManageSites(user)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [siteName, setSiteName] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
   const [sites, setSites] = useState<SiteType[]>([])
   const [imprimantesBySite, setImprimantesBySite] = useState<Record<number, Imprimante[]>>({})
   const [loading, setLoading] = useState(true)
@@ -313,6 +319,24 @@ export default function SitesPage() {
     }
   }
 
+  const handleCreateSite = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const nom = siteName.trim()
+    if (!nom || creating) return
+
+    setCreating(true)
+    setCreateError(null)
+    try {
+      const { id } = await createSite(nom)
+      saveSitesPageState()
+      navigate(`/sites/${id}`)
+    } catch (e) {
+      setCreateError(e instanceof Error ? e.message : 'Impossible de créer le site.')
+    } finally {
+      setCreating(false)
+    }
+  }
+
   return (
     <div className="sites-page">
       <header className="sites-header">
@@ -321,11 +345,44 @@ export default function SitesPage() {
             <h1>Sites</h1>
             <p>Recherche, alertes terrain et acces rapide aux imprimantes du parc client.</p>
           </div>
-          <Link to="/" className="sites-header__link">
-            Retour accueil technique
-          </Link>
+          <div className="sites-header__actions">
+            {userCanManageSites && (
+              <button
+                type="button"
+                className="sites-header__link sites-create__button"
+                aria-expanded={createOpen}
+                aria-controls="sites-create-form"
+                disabled={creating}
+                onClick={() => setCreateOpen((open) => !open)}
+              >
+                Créer un site
+              </button>
+            )}
+            <Link to="/" className="sites-header__link">
+              Retour accueil technique
+            </Link>
+          </div>
         </div>
       </header>
+
+      {userCanManageSites && createOpen && (
+        <form id="sites-create-form" className="sites-create" onSubmit={handleCreateSite}>
+          <label>
+            Nom du site
+            <input
+              value={siteName}
+              onChange={(e) => setSiteName(e.target.value)}
+              maxLength={255}
+              required
+              disabled={creating}
+            />
+          </label>
+          <button type="submit" className="sites-header__link sites-create__button" disabled={creating || !siteName.trim()}>
+            {creating ? 'Création…' : 'Enregistrer'}
+          </button>
+          {createError && <p className="sites-error" role="alert">{createError}</p>}
+        </form>
+      )}
 
       {!loading && sites.length > 0 && (
         <div className="sites-search-wrap">

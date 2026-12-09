@@ -86,7 +86,13 @@ class InterventionController extends AbstractController
                 ->setParameter('archived', $archived);
         }
 
-        return new JsonResponse(array_map([$this, 'toArray'], $qb->getQuery()->getResult()), Response::HTTP_OK);
+        $interventions = $qb->getQuery()->getResult();
+        $deliveryCatalog = $this->loadDeliveryCatalog($interventions);
+
+        return new JsonResponse(array_map(
+            fn (Intervention $intervention): array => $this->toArray($intervention, $deliveryCatalog),
+            $interventions,
+        ), Response::HTTP_OK);
     }
 
     #[Route('', name: 'create', methods: ['POST'])]
@@ -887,10 +893,46 @@ class InterventionController extends AbstractController
         return $lines;
     }
 
-    private function toArray(Intervention $intervention): array
+    /** @param list<Intervention> $interventions */
+    private function loadDeliveryCatalog(array $interventions): array
+    {
+        $references = [];
+        foreach ($interventions as $intervention) {
+            if ($intervention->getType() !== InterventionType::LIVRAISON_TONER) {
+                continue;
+            }
+            foreach ($this->parseDeliveryLines($intervention->getDescription()) as $line) {
+                $references[$line['reference']] = $line['reference'];
+            }
+        }
+
+        $catalog = [];
+        if ($references !== []) {
+            foreach ($this->em->getRepository(Piece::class)->findBy(['reference' => array_values($references)]) as $piece) {
+                $catalog[$piece->getReference()] = [
+                    'reference' => $piece->getReference(),
+                    'refBis' => $piece->getRefBis(),
+                    'variant' => $piece->getVariant()?->value,
+                ];
+            }
+        }
+
+        return $catalog;
+    }
+
+    private function toArray(Intervention $intervention, ?array $deliveryCatalog = null): array
     {
         $isAdmin = $this->isAdmin();
         $stockMovements = $this->findStockMovementsForIntervention($intervention, $isAdmin);
+        $deliveryPieces = [];
+        if ($intervention->getType() === InterventionType::LIVRAISON_TONER) {
+            $deliveryCatalog ??= $this->loadDeliveryCatalog([$intervention]);
+            foreach ($this->parseDeliveryLines($intervention->getDescription()) as $line) {
+                if (isset($deliveryCatalog[$line['reference']])) {
+                    $deliveryPieces[] = $deliveryCatalog[$line['reference']];
+                }
+            }
+        }
 
         return [
             'id' => $intervention->getId(),
@@ -948,6 +990,7 @@ class InterventionController extends AbstractController
             'createdAt' => $intervention->getCreatedAt()->format(\DateTimeInterface::ATOM),
             'updatedAt' => $intervention->getUpdatedAt()->format(\DateTimeInterface::ATOM),
             'stockMovements' => array_map([$this, 'stockMovementToArray'], $stockMovements),
+            'deliveryPieces' => $deliveryPieces,
         ];
     }
 

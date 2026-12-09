@@ -206,6 +206,13 @@
   text-transform: uppercase;
 }
 
+.intervention-card__date {
+  display: block;
+  margin-top: 0.3rem;
+  color: #b5bac1;
+  font-size: 0.85rem;
+}
+
 .intervention-card__status-control {
   display: grid;
   gap: 0.35rem;
@@ -247,7 +254,19 @@
   font-weight: 700;
 }
 
-.intervention-card__piece-line span {
+.intervention-card__piece-identifiers {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 0.25rem 1rem;
+}
+
+.intervention-card__piece-identifiers span {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.intervention-card__piece-line--clickable span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -558,6 +577,29 @@
 
 .intervention-detail-summary a:hover {
   text-decoration: underline;
+}
+
+.intervention-detail-summary__site {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.intervention-detail-summary .intervention-detail-summary__site-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0 0.9rem;
+  border-radius: 8px;
+  background: #167047;
+  color: #fff;
+  font-weight: 700;
+}
+
+.intervention-detail-summary .intervention-detail-summary__site-link:hover {
+  background: #125c3b;
 }
 
 .intervention-detail-summary__select {

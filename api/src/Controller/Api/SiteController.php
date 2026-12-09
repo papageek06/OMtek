@@ -18,6 +18,7 @@ use App\Entity\User;
 use App\Service\SiteDeletionService;
 use App\Service\PrinterReportPdf;
 use App\Service\PrinterSerialConflictService;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -61,6 +62,30 @@ class SiteController extends AbstractController
         }, $sites);
 
         return new JsonResponse($data, Response::HTTP_OK);
+    }
+
+    #[Route('', name: 'create', methods: ['POST'])]
+    public function create(Request $request): JsonResponse
+    {
+        if (!$this->canManageSites()) {
+            return $this->json(['error' => 'Accès refusé.'], Response::HTTP_FORBIDDEN);
+        }
+
+        $data = json_decode($request->getContent(), true);
+        $nom = is_string($data['nom'] ?? null) ? trim($data['nom']) : '';
+        if ($nom === '' || mb_strlen($nom) > 255) {
+            return $this->json(['error' => 'Saisissez un nom de site de 1 à 255 caractères.'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $site = (new Site())->setNom($nom);
+        try {
+            $this->em->persist($site);
+            $this->em->flush();
+        } catch (UniqueConstraintViolationException) {
+            return $this->json(['error' => 'Un site porte déjà ce nom.'], Response::HTTP_CONFLICT);
+        }
+
+        return $this->json(['id' => $site->getId()], Response::HTTP_CREATED);
     }
 
     #[Route('/{id}', name: 'show', requirements: ['id' => '\d+'], methods: ['GET'])]
