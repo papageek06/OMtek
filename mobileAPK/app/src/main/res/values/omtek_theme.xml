@@ -1,0 +1,21 @@
+<resources>
+    <color name="omtek_background">#313338</color>
+    <color name="omtek_panel">#2B2D31</color>
+    <color name="omtek_field">#1E1F22</color>
+    <color name="omtek_border">#494C54</color>
+    <color name="omtek_text">#F2F3F5</color>
+    <color name="omtek_muted">#B5BAC1</color>
+    <color name="omtek_accent">#00A8FC</color>
+    <color name="omtek_accent_text">#101C25</color>
+    <color name="omtek_ripple">#3300A8FC</color>
+
+    <style name="Theme.Omtek" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/omtek_accent</item>
+        <item name="android:windowBackground">@color/omtek_background</item>
+        <item name="android:statusBarColor">@color/omtek_panel</item>
+        <item name="android:navigationBarColor">@color/omtek_panel</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

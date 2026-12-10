@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Tests\Integration;
 
 use App\Entity\Enum\CategoriePiece;
+use App\Entity\Enum\StockScope;
 use App\Entity\Imprimante;
 use App\Entity\Modele;
 use App\Entity\OperationNotification;
 use App\Entity\Piece;
 use App\Entity\RapportImprimante;
 use App\Entity\Site;
+use App\Entity\Stock;
 use App\Entity\StockMovement;
 use App\Entity\User;
 use Doctrine\ORM\EntityManagerInterface;
@@ -173,9 +175,147 @@ final class OperationNotificationTriggerTest extends WebTestCase
         return [$site, $black, $cyan, $printer];
     }
 
-    private function requestJson(string $method, string $url, array $input, string $token = 'tech'): array
+    public function testMobileRetryKeepsOneInterventionAndOneNegativeStockMovement(): void
     {
-        $this->client->jsonRequest($method, $url, $input, ['HTTP_AUTHORIZATION' => 'Bearer ' . $token]);
+        [$site, $piece] = $this->createSite();
+        $interventionInput = [
+            'siteId' => $site->getId(),
+            'type' => 'DEPANNAGE',
+            'title' => 'Intervention hors ligne',
+        ];
+        $interventionKey = '9bedd581-e879-4cea-b23c-7f059ab7d589';
+        $created = $this->requestJson('POST', '/api/interventions', $interventionInput, requestKey: $interventionKey);
+        self::assertResponseStatusCodeSame(201);
+        $replayed = $this->requestJson('POST', '/api/interventions', $interventionInput, requestKey: $interventionKey);
+        self::assertResponseStatusCodeSame(200);
+        self::assertSame($created['id'], $replayed['id']);
+
+        $url = '/api/sites/' . $site->getId() . '/stock-movements';
+        $movementInput = [
+            'pieceId' => $piece->getId(),
+            'quantityDelta' => -1,
+            'reason' => 'DEPANNAGE',
+            'interventionId' => $created['id'],
+        ];
+        $movementKey = '73dff2d7-5e86-4551-81cb-df418130851c';
+        $movement = $this->requestJson('POST', $url, $movementInput, requestKey: $movementKey);
+        self::assertResponseStatusCodeSame(201);
+        self::assertTrue($movement['stockNeedsReconciliation']);
+        self::assertSame(-1, $movement['stock']['quantite']);
+
+        $replayed = $this->requestJson('POST', $url, $movementInput, requestKey: $movementKey);
+        self::assertResponseStatusCodeSame(200);
+        self::assertSame($movement['movement']['id'], $replayed['movement']['id']);
+        self::assertSame(-1, $replayed['stock']['quantite']);
+
+        $movementInput['quantityDelta'] = -2;
+        $this->requestJson('POST', $url, $movementInput, requestKey: $movementKey);
+        self::assertResponseStatusCodeSame(409);
+        self::assertSame(1, $this->entityManager()->getRepository(StockMovement::class)->count([]));
+    }
+
+    public function testGeneralStockShowsOnlyAllowedWarehouseRows(): void
+    {
+        [$site, $black, $cyan] = $this->createSite();
+        $em = $this->entityManager();
+        $site = $em->find(Site::class, $site->getId());
+        $black = $em->find(Piece::class, $black->getId());
+        $cyan = $em->find(Piece::class, $cyan->getId());
+        $siteOnly = (new Piece())->setReference('SITE')->setLibelle('Toner site')->setCategorie(CategoriePiece::TONER);
+        $adminOnly = (new Piece())->setReference('HIDDEN')->setLibelle('Toner réserve')->setCategorie(CategoriePiece::TONER);
+        $em->persist($siteOnly);
+        $em->persist($adminOnly);
+        foreach ([
+            (new Stock())->setPiece($black)->setQuantite(-2),
+            (new Stock())->setPiece($cyan)->setQuantite(0),
+            (new Stock())->setPiece($black)->setSite($site)->setQuantite(5),
+            (new Stock())->setPiece($siteOnly)->setSite($site)->setQuantite(8),
+            (new Stock())->setPiece($adminOnly)->setQuantite(17)->setScope(StockScope::ADMIN_ONLY),
+        ] as $stock) {
+            $em->persist($stock);
+        }
+        $em->flush();
+
+        $response = $this->requestJson('GET', '/api/stocks?location=general&limit=1', []);
+        self::assertResponseIsSuccessful();
+        self::assertSame(2, $response['pagination']['total']);
+        self::assertSame(2, $response['pagination']['totalPages']);
+        self::assertSame('ABC-C', $response['data'][0]['reference']);
+        self::assertSame(0, $response['data'][0]['quantiteStockGeneral']);
+
+        $response = $this->requestJson('GET', '/api/stocks?location=general&limit=1&page=2', []);
+        self::assertResponseIsSuccessful();
+        self::assertSame('ABC-N', $response['data'][0]['reference']);
+        self::assertSame(-2, $response['data'][0]['quantiteStockGeneral']);
+        self::assertSame(0, $response['data'][0]['totalSitesClient']);
+
+        $response = $this->requestJson('GET', '/api/stocks', []);
+        self::assertResponseIsSuccessful();
+        self::assertSame(['ABC-C', 'ABC-N', 'SITE'], array_column($response['data'], 'reference'));
+        self::assertSame(5, $response['data'][1]['totalSitesClient']);
+
+        $response = $this->requestJson('GET', '/api/stocks?location=general', [], 'admin');
+        self::assertResponseIsSuccessful();
+        self::assertSame(['ABC-C', 'ABC-N', 'HIDDEN'], array_column($response['data'], 'reference'));
+    }
+
+    public function testGeneralStockMovementsAreAuditedAndIdempotent(): void
+    {
+        [$site, $piece] = $this->createSite();
+        $em = $this->entityManager();
+        $site = $em->find(Site::class, $site->getId());
+        $piece = $em->find(Piece::class, $piece->getId());
+        $em->persist((new Stock())->setPiece($piece)->setSite($site)->setQuantite(8));
+        $em->persist((new Stock())->setPiece($piece)->setScope(StockScope::ADMIN_ONLY)->setQuantite(17));
+        $em->flush();
+        $pieceId = $piece->getId();
+
+        $url = '/api/stocks/general/movements';
+        $entryKey = '9bedd581-e879-4cea-b23c-7f059ab7d589';
+        $exitKey = '73dff2d7-5e86-4551-81cb-df418130851c';
+        $input = ['pieceId' => $pieceId, 'quantityDelta' => 3];
+        $this->requestJson('POST', $url, $input);
+        self::assertResponseStatusCodeSame(400);
+        $this->requestJson('POST', $url, $input + ['scope' => 'ADMIN_ONLY'], requestKey: $entryKey);
+        self::assertResponseStatusCodeSame(403);
+
+        $entry = $this->requestJson('POST', $url, $input, requestKey: $entryKey);
+        self::assertResponseStatusCodeSame(201);
+        self::assertSame('ENTREE', $entry['movement']['movementType']);
+        self::assertSame(0, $entry['movement']['quantityBefore']);
+        self::assertSame(3, $entry['stock']['quantite']);
+        self::assertNull($entry['stock']['siteId']);
+
+        $input['quantityDelta'] = -5;
+        $exit = $this->requestJson('POST', $url, $input, requestKey: $exitKey);
+        self::assertResponseStatusCodeSame(201);
+        self::assertSame('SORTIE', $exit['movement']['movementType']);
+        self::assertSame(3, $exit['movement']['quantityBefore']);
+        self::assertSame(-2, $exit['stock']['quantite']);
+        self::assertTrue($exit['stockNeedsReconciliation']);
+
+        $replay = $this->requestJson('POST', $url, $input, requestKey: $exitKey);
+        self::assertResponseStatusCodeSame(200);
+        self::assertSame($exit['movement']['id'], $replay['movement']['id']);
+        self::assertSame(-2, $replay['stock']['quantite']);
+
+        $input['quantityDelta'] = -6;
+        $this->requestJson('POST', $url, $input, requestKey: $exitKey);
+        self::assertResponseStatusCodeSame(409);
+        self::assertSame(2, $this->entityManager()->getRepository(StockMovement::class)->count([]));
+        $stocks = $this->requestJson('GET', '/api/stocks', [], 'admin');
+        $stock = array_column($stocks['data'], null, 'pieceId')[$pieceId];
+        self::assertSame(15, $stock['quantiteStockGeneral']);
+        self::assertSame(8, $stock['totalSitesClient']);
+    }
+
+    private function requestJson(string $method, string $url, array $input, string $token = 'tech', ?string $requestKey = null): array
+    {
+        $headers = ['HTTP_AUTHORIZATION' => 'Bearer ' . $token];
+        if ($requestKey !== null) {
+            $headers['HTTP_IDEMPOTENCY_KEY'] = $requestKey;
+        }
+        $this->client->jsonRequest($method, $url, $input, $headers);
 
         return json_decode((string) $this->client->getResponse()->getContent(), true, 512, JSON_THROW_ON_ERROR);
     }

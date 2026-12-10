@@ -23,6 +23,7 @@ use App\Entity\Site;
 use App\Entity\StockMovement;
 use App\Entity\User;
 use App\Service\OperationNotificationService;
+use App\Service\SiteWriteService;
 use App\Service\StockMutationService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -38,6 +39,7 @@ class InterventionController extends AbstractController
         private readonly EntityManagerInterface $em,
         private readonly StockMutationService $stockMutationService,
         private readonly OperationNotificationService $operationNotifications,
+        private readonly SiteWriteService $siteWrites,
     ) {
     }
 
@@ -116,6 +118,24 @@ class InterventionController extends AbstractController
             return new JsonResponse(['error' => 'Site non trouve'], Response::HTTP_NOT_FOUND);
         }
 
+        $notificationId = null;
+        $response = $this->siteWrites->execute(
+            $site,
+            $user,
+            $request,
+            'intervention',
+            function () use ($site, $user, $data, &$notificationId): JsonResponse {
+                return $this->createForSite($site, $user, $data, $notificationId);
+            },
+            fn (int $id): JsonResponse => $this->show($id),
+        );
+        $this->operationNotifications->deliver($notificationId);
+
+        return $response;
+    }
+
+    private function createForSite(Site $site, User $user, array $data, ?int &$notificationId): JsonResponse
+    {
         $intervention = new Intervention();
         $intervention
             ->setSite($site)
@@ -131,13 +151,16 @@ class InterventionController extends AbstractController
         if ($error !== null) {
             return new JsonResponse(['error' => $error], Response::HTTP_BAD_REQUEST);
         }
-        $this->saveIntervention($intervention, $user, $intervention->getStatus() === InterventionStatus::TERMINEE);
+        $this->em->flush();
+        if ($intervention->getStatus() === InterventionStatus::TERMINEE) {
+            $notificationId = $this->recordCompletedIntervention($intervention, $user);
+        }
 
         return new JsonResponse($this->toArray($intervention), Response::HTTP_CREATED);
     }
 
     #[Route('/{id}', name: 'show', requirements: ['id' => '\d+'], methods: ['GET'])]
-    public function show(int $id): JsonResponse|Response
+    public function show(int $id): JsonResponse
     {
         $intervention = $this->em->getRepository(Intervention::class)->find($id);
         if (!$intervention) {

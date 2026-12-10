@@ -7,6 +7,7 @@ namespace App\Controller\Api;
 use App\Entity\Enum\StockMovementReason;
 use App\Entity\Enum\StockMovementType;
 use App\Entity\Enum\StockScope;
+use App\Entity\GeneralStockWriteReceipt;
 use App\Entity\Intervention;
 use App\Entity\Piece;
 use App\Entity\Site;
@@ -14,7 +15,9 @@ use App\Entity\Stock;
 use App\Entity\StockMovement;
 use App\Entity\User;
 use App\Service\OperationNotificationService;
+use App\Service\SiteWriteService;
 use App\Service\StockMutationService;
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -29,13 +32,14 @@ class StockController extends AbstractController
         private readonly EntityManagerInterface $em,
         private readonly StockMutationService $stockMutationService,
         private readonly OperationNotificationService $operationNotifications,
+        private readonly SiteWriteService $siteWrites,
     ) {
     }
 
     #[Route('/stocks', name: 'stocks_list', methods: ['GET'])]
     public function list(Request $request): JsonResponse
     {
-        $stocks = $this->findStocksForCurrentUser();
+        $stocks = $this->findStocksForCurrentUser($request->query->get('location') === 'general');
         $byPiece = [];
         foreach ($stocks as $s) {
             $piece = $s->getPiece();
@@ -259,6 +263,24 @@ class StockController extends AbstractController
             return new JsonResponse(['error' => 'Body attendu: { "pieceId": number, "quantityDelta": number }'], Response::HTTP_BAD_REQUEST);
         }
 
+        $notificationId = null;
+        $response = $this->siteWrites->execute(
+            $site,
+            $user,
+            $request,
+            'stock-movement',
+            function () use ($site, $user, $body, &$notificationId): JsonResponse {
+                return $this->createMovementForSite($site, $user, $body, $notificationId);
+            },
+            fn (int $id): JsonResponse => $this->replayMovement($id, $site, $user),
+        );
+        $this->operationNotifications->deliver($notificationId);
+
+        return $response;
+    }
+
+    private function createMovementForSite(Site $site, User $user, array $body, ?int &$notificationId): JsonResponse
+    {
         $piece = $this->em->getRepository(Piece::class)->find((int) $body['pieceId']);
         if (!$piece) {
             return new JsonResponse(['error' => 'Piece non trouvee'], Response::HTTP_NOT_FOUND);
@@ -321,12 +343,107 @@ class StockController extends AbstractController
                 $notificationType = 'stock';
             }
         }
-        $this->saveStockOperation($notificationType, $site, [$movement]);
+        $this->em->flush();
+        if ($notificationType !== null) {
+            $notificationId = $this->recordStockOperation($notificationType, $site, [$movement]);
+        }
 
+        return $this->movementResponse($movement, Response::HTTP_CREATED);
+    }
+
+    private function replayMovement(int $id, Site $site, User $actor): JsonResponse
+    {
+        $movement = $this->em->find(StockMovement::class, $id);
+        if (!$movement
+            || $movement->getSite()?->getId() !== $site->getId()
+            || $movement->getUser()->getId() !== $actor->getId()
+            || !$this->canManageScope($movement->getStockScope())
+        ) {
+            return new JsonResponse(['error' => 'Mouvement non disponible'], Response::HTTP_NOT_FOUND);
+        }
+
+        $intervention = $movement->getIntervention();
+        if ($intervention && !$this->canAccessIntervention($intervention)) {
+            return new JsonResponse(['error' => 'Acces refuse'], Response::HTTP_FORBIDDEN);
+        }
+
+        return $this->movementResponse($movement, Response::HTTP_OK);
+    }
+
+    private function movementResponse(StockMovement $movement, int $status): JsonResponse
+    {
+        $stock = $movement->getStock();
         return new JsonResponse([
             'movement' => $this->stockMovementToArray($movement),
-            'stock' => $this->stockToArray($movement->getStock()),
-        ], Response::HTTP_CREATED);
+            'stock' => $stock ? $this->stockToArray($stock) : null,
+            'stockNeedsReconciliation' => $stock !== null && $stock->getQuantite() < 0,
+        ], $status);
+    }
+
+    #[Route('/stocks/general/movements', name: 'stocks_move_general', methods: ['POST'])]
+    public function moveGeneral(Request $request): JsonResponse
+    {
+        $actor = $this->getUser();
+        if (!$actor instanceof User) {
+            return new JsonResponse(['error' => 'Non authentifie'], Response::HTTP_UNAUTHORIZED);
+        }
+        if (!$this->isAdmin() && !$this->isGranted(User::ROLE_TECH)) {
+            return new JsonResponse(['error' => 'Acces refuse au stock general'], Response::HTTP_FORBIDDEN);
+        }
+
+        $body = json_decode($request->getContent(), true);
+        $pieceId = $body['pieceId'] ?? null;
+        $delta = $body['quantityDelta'] ?? null;
+        if (!\is_int($pieceId) || $pieceId < 1 || !\is_int($delta) || $delta === 0 || $delta < -2147483648 || $delta > 2147483647) {
+            return new JsonResponse(['error' => 'pieceId et quantityDelta doivent etre des entiers valides'], Response::HTTP_BAD_REQUEST);
+        }
+        if (isset($body['scope']) && $body['scope'] !== StockScope::TECH_VISIBLE->value) {
+            return new JsonResponse(['error' => 'Seul le stock general visible peut etre modifie'], Response::HTTP_FORBIDDEN);
+        }
+
+        $key = strtolower($request->headers->get('Idempotency-Key', ''));
+        if (!preg_match('/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/', $key)) {
+            return new JsonResponse(['error' => 'Idempotency-Key doit etre un UUID'], Response::HTTP_BAD_REQUEST);
+        }
+
+        return $this->em->getConnection()->transactional(function () use ($actor, $pieceId, $delta, $key): JsonResponse {
+            // Serialize attempts by actor and concurrent writes by piece, including creation of the first stock row.
+            $this->em->lock($actor, LockMode::PESSIMISTIC_WRITE);
+            $piece = $this->em->find(Piece::class, $pieceId, LockMode::PESSIMISTIC_WRITE);
+            $receipt = $this->em->find(GeneralStockWriteReceipt::class, ['actor' => $actor, 'requestKey' => $key]);
+            if ($receipt instanceof GeneralStockWriteReceipt) {
+                if ($receipt->pieceId !== $pieceId || $receipt->quantityDelta !== $delta) {
+                    return new JsonResponse(['error' => 'Cette cle correspond deja a un autre mouvement'], Response::HTTP_CONFLICT);
+                }
+
+                $movement = $this->em->find(StockMovement::class, $receipt->movementId);
+                if (!$movement instanceof StockMovement) {
+                    return new JsonResponse(['error' => 'Mouvement non disponible'], Response::HTTP_NOT_FOUND);
+                }
+
+                return $this->movementResponse($movement, Response::HTTP_OK);
+            }
+            if (!$piece instanceof Piece) {
+                return new JsonResponse(['error' => 'Piece non trouvee'], Response::HTTP_NOT_FOUND);
+            }
+
+            $stock = $this->em->getRepository(Stock::class)->findOneBy([
+                'piece' => $piece,
+                'site' => null,
+                'scope' => StockScope::TECH_VISIBLE,
+            ]);
+            $balance = ($stock?->getQuantite() ?? 0) + $delta;
+            if ($balance < -2147483648 || $balance > 2147483647) {
+                return new JsonResponse(['error' => 'Le solde depasse la plage autorisee'], Response::HTTP_BAD_REQUEST);
+            }
+
+            $movement = $this->stockMutationService->applyMovement($piece, null, $delta, $actor);
+            $this->em->flush();
+            $this->em->persist(new GeneralStockWriteReceipt($actor, $key, $pieceId, $delta, $movement->getId()));
+            $this->em->flush();
+
+            return $this->movementResponse($movement, Response::HTTP_CREATED);
+        });
     }
 
     #[Route('/stocks/general', name: 'stocks_upsert_general', methods: ['PUT'])]
@@ -519,6 +636,7 @@ class StockController extends AbstractController
             'variant' => $piece->getVariant()?->value,
             'nature' => $piece->getNature()?->value,
             'quantite' => $stock->getQuantite(),
+            'stockNeedsReconciliation' => $stock->getQuantite() < 0,
             'siteId' => $stock->getSite()?->getId(),
             'scope' => $stock->getScope()->value,
             'dateReference' => $stock->getDateReference()?->format('Y-m-d'),
@@ -574,8 +692,17 @@ class StockController extends AbstractController
     /**
      * @return list<Stock>
      */
-    private function findStocksForCurrentUser(): array
+    private function findStocksForCurrentUser(bool $generalOnly): array
     {
+        if ($generalOnly) {
+            $criteria = ['site' => null];
+            if (!$this->isAdmin()) {
+                $criteria['scope'] = StockScope::TECH_VISIBLE;
+            }
+
+            return $this->em->getRepository(Stock::class)->findBy($criteria, ['id' => 'ASC']);
+        }
+
         if ($this->isAdmin()) {
             return $this->em->getRepository(Stock::class)->findBy([], ['id' => 'ASC']);
         }

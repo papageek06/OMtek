@@ -12,6 +12,7 @@ use App\Entity\Modele;
 use App\Entity\Piece;
 use App\Entity\Stock;
 use App\Service\TypeToCategorieMapper;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -23,6 +24,8 @@ use Symfony\Component\Validator\Validator\ValidatorInterface;
 #[Route('/api/pieces', name: 'api_pieces_')]
 class PieceController extends AbstractController
 {
+    private const LABEL_SEPARATORS = [' ', "\t", "\r", "\n", "\u{00A0}", "\u{202F}", '-', "\u{2010}", "\u{2011}", "\u{2013}", "\u{2014}"];
+
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly ValidatorInterface $validator,
@@ -58,6 +61,70 @@ class PieceController extends AbstractController
 
         return new JsonResponse($data, Response::HTTP_OK);
     }
+
+    #[Route('/label-matches', name: 'label_matches', methods: ['POST'])]
+    public function labelMatches(Request $request): JsonResponse
+    {
+        $body = $request->getContent();
+        $data = strlen($body) <= 16_384 ? json_decode($body, true) : null;
+        $candidates = \is_array($data) ? ($data['candidates'] ?? null) : null;
+        if (!\is_array($candidates) || !array_is_list($candidates) || count($candidates) > 100) {
+            return new JsonResponse(['error' => 'Liste de 100 candidats maximum attendue'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $normalized = [];
+        foreach ($candidates as $candidate) {
+            if (!\is_string($candidate) || strlen($candidate) > 128) {
+                return new JsonResponse(['error' => 'Chaque candidat doit etre un texte de 128 octets maximum'], Response::HTTP_BAD_REQUEST);
+            }
+            $reference = $this->normalizeLabelReference($candidate);
+            if ($reference !== '') {
+                $normalized[$reference] = $reference;
+            }
+        }
+        if ($normalized === []) {
+            return new JsonResponse([]);
+        }
+
+        $connection = $this->em->getConnection();
+        $reference = 'reference';
+        $secondary = 'ref_bis';
+        foreach (self::LABEL_SEPARATORS as $separator) {
+            $literal = $connection->quote($separator);
+            $reference = "REPLACE($reference, $literal, '')";
+            $secondary = "REPLACE($secondary, $literal, '')";
+        }
+        $rows = $connection->fetchAllAssociative(
+            "SELECT id, reference, ref_bis, libelle FROM piece
+            WHERE UPPER($reference) IN (:candidates) OR UPPER($secondary) IN (:candidates)
+            ORDER BY reference, id",
+            ['candidates' => array_values($normalized)],
+            ['candidates' => ArrayParameterType::STRING],
+        );
+
+        $matches = [];
+        foreach ($rows as $row) {
+            // Some collations ignore accents or punctuation. Enforce the exact normalized match.
+            if (isset($normalized[$this->normalizeLabelReference($row['reference'])])
+                || isset($normalized[$this->normalizeLabelReference($row['ref_bis'] ?? '')])
+            ) {
+                $matches[] = [
+                    'id' => (int) $row['id'],
+                    'reference' => $row['reference'],
+                    'refBis' => $row['ref_bis'],
+                    'libelle' => $row['libelle'],
+                ];
+            }
+        }
+
+        return new JsonResponse($matches);
+    }
+
+    private function normalizeLabelReference(string $value): string
+    {
+        return strtoupper(str_replace(self::LABEL_SEPARATORS, '', $value));
+    }
+
     /**
      * POST /api/pieces : créer une pièce.
      * Body: { "reference", "libelle", "categorie", "variant"?, "nature"?, "type"? }
